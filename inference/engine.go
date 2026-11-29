@@ -36,6 +36,7 @@ import (
 type conflictHandler interface {
 	AddSingleAssertionConflict(trigger annotation.FullTrigger)
 	AddOverconstraintConflict(nilExplanation, nonnilExplanation ExplainedBool)
+	AddAdditionalConsumer(nilExplanation, nonnilExplanation ExplainedBool)
 }
 
 // Engine is the structure responsible for running the inference: it contains methods to run
@@ -58,18 +59,16 @@ type Engine struct {
 	controlledTriggersBySite map[primitiveSite]*orderedmap.OrderedMap[annotation.FullTrigger, bool]
 	// siteReports is reporting-only bookkeeping. inferredMap still stores one canonical
 	// DeterminedVal, and alternate explanations are not propagated.
-	siteReports       map[primitiveSite]*siteReport
-	reportOrder       []*siteReport
-	reportedPositions map[token.Position]bool
+	siteReports map[primitiveSite]*siteReport
+	reportOrder []*siteReport
 }
 
 // siteReport holds the nil sources and terminal consumers of an overconstrained site.
 type siteReport struct {
-	nilable        []ExplainedBool
-	nonnil         []ExplainedBool
-	seenNil        map[string]bool
-	seenNonnil     map[token.Position]bool
-	explicitNonnil bool
+	nilable           []ExplainedBool
+	seenNil           map[string]bool
+	seenNonnil        map[token.Position]bool
+	canonicalPosition token.Position
 	// Pending consumers are checked after ordinary conflicts have been reported.
 	pending []ExplainedBool
 }
@@ -332,6 +331,14 @@ func (e *Engine) replayConsumerTriggers(
 	controlled map[primitiveSite]*orderedmap.OrderedMap[annotation.FullTrigger, bool],
 ) {
 	for _, trigger := range triggers {
+		cKind := trigger.Consumer.Annotation.Kind()
+		if cKind == annotation.Always {
+			switch trigger.Consumer.Annotation.(type) {
+			case *annotation.PtrLoad, *annotation.FldAccess:
+			default:
+				continue
+			}
+		}
 		pKind := trigger.Producer.Annotation.Kind()
 		if pKind != annotation.Conditional && pKind != annotation.DeepConditional {
 			continue
@@ -341,7 +348,7 @@ func (e *Engine) replayConsumerTriggers(
 			continue
 		}
 		report, ok := e.siteReports[e.primitive.site(key, pKind == annotation.DeepConditional)]
-		if !ok || report.explicitNonnil {
+		if !ok {
 			continue
 		}
 		if trigger.Controlled() {
@@ -351,7 +358,6 @@ func (e *Engine) replayConsumerTriggers(
 			}
 		}
 
-		cKind := trigger.Consumer.Annotation.Kind()
 		switch cKind {
 		case annotation.Always:
 			e.queueAdditionalConsumer(report, FalseBecauseShallowConstraint{
@@ -419,9 +425,6 @@ func (e *Engine) buildFromSingleFullTrigger(trigger annotation.FullTrigger) {
 		// Producer always produces nilable value -> consumer always consumes nonnil value.
 		// We simply generate a failure for this case.
 		e.diagnosticEngine.AddSingleAssertionConflict(trigger)
-		if trigger.Consumer.Expr != nil {
-			e.markReported(e.primitive.toPosition(trigger.Consumer.Expr.Pos()))
-		}
 
 	case pKind == annotation.Always && (cKind == annotation.Conditional || cKind == annotation.DeepConditional):
 		// Producer always produces nilable value -> consumer unknown.
@@ -468,7 +471,7 @@ func (e *Engine) buildFromSingleFullTrigger(trigger annotation.FullTrigger) {
 // fixed the value of this site. If the site is already mapped to an DeterminedVal, then we check
 // if that ExplainedBool agrees with the passed one. If it does, inference is unchanged: the
 // canonical DeterminedVal is kept, this explanation is not propagated, and controlled triggers are
-// not activated. Once a conflict is found, additional terminal consumers can be reported.
+// not activated. Additional terminal consumers are recovered after inference.
 // Finally, if we discover that the site targeted by this call is currently mapped to an
 // UndeterminedVal then we update the mapping to a definite DeterminedVal in accordance with the
 // passed ExplainedBool, _and_ we walk the graph (forward if determining the site to be true
@@ -495,28 +498,16 @@ func (e *Engine) observeSiteExplanation(site primitiveSite, siteExplained Explai
 	switch v := val.(type) {
 	case *DeterminedVal:
 		if v.Bool.Val() == siteExplained.Val() {
-			if !siteExplained.Val() && e.siteReports != nil {
-				if report, ok := e.siteReports[site]; ok {
-					e.queueAdditionalConsumer(report, siteExplained)
-				}
-			}
 			return
 		}
-		report, ok := e.siteReports[site]
-		if !ok {
-			if e.siteReports == nil {
-				e.siteReports = make(map[primitiveSite]*siteReport)
+		trueExplanation, falseExplanation := v.Bool, siteExplained
+		if !v.Bool.Val() {
+			trueExplanation, falseExplanation = siteExplained, v.Bool
+			if _, explicit := v.Bool.(FalseBecauseAnnotation); !explicit {
+				e.recordConsumerConflict(site, trueExplanation, falseExplanation)
 			}
-			_, explicitNonnil := v.Bool.(FalseBecauseAnnotation)
-			report = &siteReport{explicitNonnil: explicitNonnil}
-			e.siteReports[site] = report
-			e.reportOrder = append(e.reportOrder, report)
-			e.reportExplanation(report, v.Bool)
-			e.reportExplanation(report, siteExplained)
-		} else {
-			e.reportExplanation(report, siteExplained)
 		}
-		// A conflicting nil value can activate controlled triggers even when its report is a duplicate.
+		e.diagnosticEngine.AddOverconstraintConflict(trueExplanation, falseExplanation)
 		e.activateControlledTriggers(site, siteExplained)
 
 	case *UndeterminedVal:
@@ -544,14 +535,35 @@ func (e *Engine) observeSiteExplanation(site primitiveSite, siteExplained Explai
 	}
 }
 
-// queueAdditionalConsumer queues a potential new dereference for reporting. An explicit
-// nonnil annotation reports the contract violation at the annotation site.
-func (e *Engine) queueAdditionalConsumer(report *siteReport, exp ExplainedBool) {
-	if report.explicitNonnil {
+// recordConsumerConflict records nil paths that may have hidden agreeing consumers.
+func (e *Engine) recordConsumerConflict(site primitiveSite, nilable, canonical ExplainedBool) {
+	if crossesInterfaceAffiliation(nilable) {
 		return
 	}
+	report := e.siteReports[site]
+	if report == nil {
+		report = &siteReport{
+			canonicalPosition: deepestExplanation(canonical).Position(),
+			seenNil:           make(map[string]bool),
+			seenNonnil:        make(map[token.Position]bool),
+		}
+		if e.siteReports == nil {
+			e.siteReports = make(map[primitiveSite]*siteReport)
+		}
+		e.siteReports[site] = report
+		e.reportOrder = append(e.reportOrder, report)
+	}
+	id := nilSourceID(nilable)
+	if !report.seenNil[id] {
+		report.seenNil[id] = true
+		report.nilable = append(report.nilable, nilable)
+	}
+}
+
+func (e *Engine) queueAdditionalConsumer(report *siteReport, exp ExplainedBool) {
 	terminal := deepestExplanation(exp)
-	if e.reportedPositions[terminal.Position()] {
+	pos := terminal.Position()
+	if pos == report.canonicalPosition || report.seenNonnil[pos] {
 		return
 	}
 	_, consumer := terminal.TriggerReprs()
@@ -560,24 +572,15 @@ func (e *Engine) queueAdditionalConsumer(report *siteReport, exp ExplainedBool) 
 	}
 	switch consumer.(type) {
 	case annotation.PtrLoadRepr, annotation.FldAccessRepr:
+		report.seenNonnil[pos] = true
 		report.pending = append(report.pending, exp)
 	}
 }
 
-// flushAdditionalConsumers emits only additional terminal locations, even if several
-// overconstrained sites have paths to the same dereference.
 func (e *Engine) flushAdditionalConsumers(report *siteReport) {
 	for _, exp := range report.pending {
-		position := deepestExplanation(exp).Position()
-		if e.reportedPositions[position] {
-			continue
-		}
 		for _, nilable := range report.nilable {
-			if crossesInterfaceAffiliation(nilable) {
-				continue
-			}
-			e.markReported(position)
-			e.diagnosticEngine.AddOverconstraintConflict(nilable, exp)
+			e.diagnosticEngine.AddAdditionalConsumer(nilable, exp)
 		}
 	}
 	report.pending = nil
@@ -597,46 +600,6 @@ func crossesInterfaceAffiliation(exp ExplainedBool) bool {
 		}
 	}
 	return false
-}
-
-func (e *Engine) markReported(pos token.Position) {
-	if e.reportedPositions == nil {
-		e.reportedPositions = make(map[token.Position]bool)
-	}
-	e.reportedPositions[pos] = true
-}
-
-// reportExplanation pairs a new explanation with the opposite explanations already retained.
-func (e *Engine) reportExplanation(report *siteReport, exp ExplainedBool) {
-	if exp.Val() {
-		id := nilSourceID(exp)
-		if report.seenNil[id] {
-			return
-		}
-		if report.seenNil == nil {
-			report.seenNil = make(map[string]bool)
-		}
-		report.seenNil[id] = true
-		report.nilable = append(report.nilable, exp)
-		for _, nonnil := range report.nonnil {
-			e.diagnosticEngine.AddOverconstraintConflict(exp, nonnil)
-		}
-		return
-	}
-
-	id := deepestExplanation(exp).Position()
-	if report.seenNonnil[id] {
-		return
-	}
-	if report.seenNonnil == nil {
-		report.seenNonnil = make(map[token.Position]bool)
-	}
-	report.seenNonnil[id] = true
-	e.markReported(id)
-	report.nonnil = append(report.nonnil, exp)
-	for _, nilable := range report.nilable {
-		e.diagnosticEngine.AddOverconstraintConflict(nilable, exp)
-	}
 }
 
 // nilSourceID identifies a nil explanation, including every node of a deep chain.

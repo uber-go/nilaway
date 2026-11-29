@@ -274,7 +274,12 @@ func TestSiteReportReadProducers(t *testing.T) {
 					e.observeSiteExplanation(site, exp)
 				}
 				replayConsumers(e, site, order)
-				assertPairs(t, h, []expPair{{nilExp, first}, {nilExp, second}})
+				want := []expPair{{nilExp, first}, {nilExp, second}}
+				if order[0].Val() {
+					// The ordinary diagnostic retains the distinct flow to the first site.
+					want = append(want, expPair{nilExp, readAgain})
+				}
+				assertPairs(t, h, want)
 			}
 		})
 	}
@@ -536,7 +541,16 @@ type recordingHandler struct {
 
 func (r *recordingHandler) AddSingleAssertionConflict(annotation.FullTrigger) { r.single++ }
 
+func (r *recordingHandler) AddAdditionalConsumer(nilExp, nonnilExp ExplainedBool) {
+	r.AddOverconstraintConflict(nilExp, nonnilExp)
+}
+
 func (r *recordingHandler) AddOverconstraintConflict(nilExp, nonnilExp ExplainedBool) {
+	for _, c := range r.over {
+		if pairSpec(c[0], c[1]) == pairSpec(nilExp, nonnilExp) {
+			return
+		}
+	}
 	r.over = append(r.over, [2]ExplainedBool{nilExp, nonnilExp})
 }
 
@@ -697,6 +711,10 @@ type recordingConflictHandler struct {
 
 func (h *recordingConflictHandler) AddSingleAssertionConflict(trigger annotation.FullTrigger) {
 	h.triggers = append(h.triggers, trigger)
+}
+
+func (*recordingConflictHandler) AddAdditionalConsumer(_, _ ExplainedBool) {
+	panic("unexpected additional consumer")
 }
 
 func (*recordingConflictHandler) AddOverconstraintConflict(_, _ ExplainedBool) {

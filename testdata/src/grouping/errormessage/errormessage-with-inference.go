@@ -86,11 +86,11 @@ func testInference11() {
 }
 
 // Grouped reporting must name both dereferences of the same parameter, in either declaration order.
-// The primary diagnostic is the first dereference; the parenthetical names the second.
+// The primary stays at the ordinary conflict; the parenthetical names the other dereference.
 
 func groupCalleeFirst(p *int) {
-	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:93:7"`
 	_ = *p
+	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:92:7"`
 }
 
 func callGroupCalleeFirst() {

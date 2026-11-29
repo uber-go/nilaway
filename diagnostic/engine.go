@@ -40,8 +40,9 @@ type fileInfo struct {
 
 // Engine is the main engine for generating diagnostics from conflicts.
 type Engine struct {
-	pass      *analysishelper.EnhancedPass
-	conflicts []conflict
+	pass                *analysishelper.EnhancedPass
+	conflicts           []conflict
+	additionalConsumers []conflict
 	// files maps the file name (modulo the possible build-system prefix) to the token.File object
 	// for faster lookup when converting correct upstream position back to local token.Pos for
 	// reporting purposes.
@@ -90,17 +91,19 @@ func NewEngine(pass *analysishelper.EnhancedPass) *Engine {
 func (e *Engine) Diagnostics(grouping bool) []analysis.Diagnostic {
 	// First sort the conflicts by position such that similar conflicts are grouped under the
 	// first diagnostic.
-	slices.SortFunc(e.conflicts, func(a, b conflict) int {
-		if n := cmp.Compare(a.position.Filename, b.position.Filename); n != 0 {
-			return n
-		}
-		return cmp.Compare(a.position.Offset, b.position.Offset)
-	})
+	slices.SortFunc(e.conflicts, compareConflictPosition)
 
 	conflicts := e.conflicts
 	if grouping {
 		// Group conflicts with the same nil path together for concise reporting.
 		conflicts = groupConflicts(e.conflicts, e.pass)
+	}
+
+	if len(e.additionalConsumers) != 0 {
+		conflicts = attachAdditionalConsumers(conflicts, e.conflicts, e.additionalConsumers, grouping)
+		if !grouping {
+			slices.SortStableFunc(conflicts, compareConflictPosition)
+		}
 	}
 
 	// Build diagnostics from conflicts. Apply cross-package nolint suppressions here as well.
@@ -130,6 +133,13 @@ func (e *Engine) Diagnostics(grouping bool) []analysis.Diagnostic {
 	return diagnostics
 }
 
+func compareConflictPosition(a, b conflict) int {
+	if n := cmp.Compare(a.position.Filename, b.position.Filename); n != 0 {
+		return n
+	}
+	return cmp.Compare(a.position.Offset, b.position.Offset)
+}
+
 // AddSingleAssertionConflict adds a new single assertion conflict to the engine.
 func (e *Engine) AddSingleAssertionConflict(trigger annotation.FullTrigger) {
 	producer, consumer := trigger.Reprs(e.pass)
@@ -147,6 +157,26 @@ func (e *Engine) AddSingleAssertionConflict(trigger annotation.FullTrigger) {
 
 // AddOverconstraintConflict adds a new overconstraint conflict to the engine.
 func (e *Engine) AddOverconstraintConflict(nilReason, nonnilReason inference.ExplainedBool) {
+	e.conflicts = append(e.conflicts, e.overconstraintConflict(nilReason, nonnilReason))
+}
+
+// AddAdditionalConsumer records a dereference recovered after inference.
+func (e *Engine) AddAdditionalConsumer(nilReason, nonnilReason inference.ExplainedBool) {
+	c := e.overconstraintConflict(nilReason, nonnilReason)
+	// Grouped recovery is limited to direct argument flows. Extending transitive flows
+	// can give the same primary diagnostic different sets of secondary locations in
+	// importing packages or test variants.
+	if nilReason.DeeperReason() == nil && nonnilReason.DeeperReason() == nil {
+		_, consumer := nilReason.TriggerReprs()
+		if loc, ok := consumer.(annotation.LocatedRepr); ok {
+			consumer = loc.Contained
+		}
+		_, c.directArgument = consumer.(annotation.ArgPassRepr)
+	}
+	e.additionalConsumers = append(e.additionalConsumers, c)
+}
+
+func (e *Engine) overconstraintConflict(nilReason, nonnilReason inference.ExplainedBool) conflict {
 	flow := nilFlow{}
 
 	// Build nil path by traversing the inference graph from `nilReason` part of the overconstraint failure.
@@ -192,10 +222,7 @@ func (e *Engine) AddOverconstraintConflict(nilReason, nonnilReason inference.Exp
 		}
 	}
 
-	e.conflicts = append(e.conflicts, conflict{
-		position: reportPosition,
-		flow:     flow,
-	})
+	return conflict{position: reportPosition, flow: flow}
 }
 
 // _fakeFileMaxLines is the maximum number of lines that the archive importer will add to a (fake)

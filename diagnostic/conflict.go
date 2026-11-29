@@ -32,6 +32,8 @@ type conflict struct {
 	flow nilFlow
 	// similarConflicts stores other conflicts that are similar to this one.
 	similarConflicts []*conflict
+	// directArgument is set for recovered dereferences of an argument with a direct nil flow.
+	directArgument bool
 }
 
 func (c *conflict) String() string {
@@ -133,4 +135,41 @@ func groupConflicts(allConflicts []conflict, pass *analysishelper.EnhancedPass) 
 		}
 	}
 	return groupedConflicts
+}
+
+// attachAdditionalConsumers keeps the existing group and its primary location.
+func attachAdditionalConsumers(groups, ordinary, additional []conflict, grouping bool) []conflict {
+	seen := make(map[token.Position]bool, len(ordinary))
+	for _, c := range ordinary {
+		seen[c.position] = true
+	}
+	if !grouping {
+		for _, c := range additional {
+			if !seen[c.position] {
+				groups = append(groups, c)
+				seen[c.position] = true
+			}
+		}
+		return groups
+	}
+
+	if groups == nil {
+		return groups
+	}
+	byPath := make(map[string]int, len(groups))
+	for i, c := range groups {
+		if len(c.flow.nilPath) != 0 {
+			byPath[pathString(c.flow.nilPath)] = i
+		}
+	}
+	for _, c := range additional {
+		if !c.directArgument || seen[c.position] {
+			continue
+		}
+		if i, ok := byPath[pathString(c.flow.nilPath)]; ok {
+			groups[i].addSimilarConflict(c)
+			seen[c.position] = true
+		}
+	}
+	return groups
 }
