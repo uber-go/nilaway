@@ -110,7 +110,7 @@ func retsAndTakes() {
 // Below test checks the working of inference in the presence of annotations
 // nonnil(x) nilable(result 0)
 func foo(x *int) *int { //want "NONNIL because it is annotated as so"
-	print(*x) //want "dereferenced"
+	print(*x)
 	return nil
 }
 

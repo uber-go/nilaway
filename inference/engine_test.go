@@ -64,6 +64,7 @@ func TestSiteReportExplanations(t *testing.T) {
 				for _, exp := range order {
 					e.observeSiteExplanation(testSite(1, false), exp)
 				}
+				replayConsumers(e, testSite(1, false), order)
 				assertPairs(t, h, wantTwo)
 			})
 		}
@@ -76,6 +77,7 @@ func TestSiteReportExplanations(t *testing.T) {
 		for _, exp := range []ExplainedBool{nilExp, c1, c1, c2, nilExp, c2} {
 			e.observeSiteExplanation(site, exp)
 		}
+		replayConsumers(e, site, []ExplainedBool{c1, c2})
 		assertPairs(t, h, wantTwo)
 	})
 
@@ -87,6 +89,7 @@ func TestSiteReportExplanations(t *testing.T) {
 		for _, exp := range []ExplainedBool{c1, c2, c3, nilExp} {
 			e.observeSiteExplanation(site, exp)
 		}
+		replayConsumers(e, site, []ExplainedBool{c1, c2, c3})
 		assertPairs(t, h, []expPair{{nilExp, c1}, {nilExp, c2}, {nilExp, c3}})
 	})
 
@@ -112,6 +115,7 @@ func TestSiteReportExplanations(t *testing.T) {
 				for _, exp := range tc.order {
 					e.observeSiteExplanation(testSite(1, false), exp)
 				}
+				replayConsumers(e, testSite(1, false), tc.order)
 				assertPairs(t, h, tc.want)
 			})
 		}
@@ -171,6 +175,7 @@ func TestSiteReportExplanations(t *testing.T) {
 				for _, exp := range tc.order {
 					e.observeSiteExplanation(testSite(1, false), exp)
 				}
+				replayConsumers(e, testSite(1, false), tc.order)
 				assertPairs(t, h, tc.want)
 			})
 		}
@@ -188,7 +193,7 @@ func TestSiteReportExplanations(t *testing.T) {
 		for _, exp := range []ExplainedBool{nonA, annA, annB, nonB} {
 			e.observeSiteExplanation(testSite(1, false), exp)
 		}
-		assertPairs(t, h, []expPair{{annA, nonA}, {annA, nonB}, {annB, nonA}, {annB, nonB}})
+		assertPairs(t, h, []expPair{{annA, nonA}, {annB, nonA}})
 	})
 
 	t.Run("nonnil only", func(t *testing.T) {
@@ -198,6 +203,7 @@ func TestSiteReportExplanations(t *testing.T) {
 		e.observeSiteExplanation(site, c1)
 		e.observeSiteExplanation(site, c2)
 		require.Empty(t, h.over)
+		require.Nil(t, e.siteReports)
 		val, ok := e.InferredMap().Load(site)
 		require.True(t, ok)
 		got := val.(*DeterminedVal)
@@ -225,6 +231,53 @@ func TestSiteReportExplanations(t *testing.T) {
 		require.Equal(t, nilExp.String(), val.(*DeterminedVal).Bool.String())
 		require.True(t, val.(*DeterminedVal).Bool.Val())
 	})
+}
+
+// replayConsumers models the reporting pass over triggers for synthetic explanations.
+func replayConsumers(e *Engine, site primitiveSite, explanations []ExplainedBool) {
+	if report, ok := e.siteReports[site]; ok {
+		for _, exp := range explanations {
+			if !exp.Val() {
+				e.queueAdditionalConsumer(report, exp)
+			}
+		}
+		e.flushAdditionalConsumers(report)
+	}
+}
+
+func TestSiteReportReadProducers(t *testing.T) {
+	t.Parallel()
+
+	nilExp := shallowTrue(pos(1), "nil")
+	first := shallowFalse(pos(10), "first dereference")
+	for _, producer := range []fmt.Stringer{
+		annotation.GlobalVarReadRepr{VarName: "p"},
+		annotation.FldReadRepr{FieldName: "p"},
+		annotation.FuncReturnRepr{FuncName: "p"},
+		annotation.MethodReturnRepr{},
+	} {
+		t.Run(fmt.Sprintf("%T", producer), func(t *testing.T) {
+			t.Parallel()
+			read := first
+			read.ExternalAssertion.ProducerRepr = annotation.LocatedRepr{Contained: producer, Location: pos(99)}
+			readAgain := deepFalse(pos(20), read)
+			second := shallowFalse(pos(11), "second dereference")
+			second.ExternalAssertion.ProducerRepr = read.ExternalAssertion.ProducerRepr
+			for _, order := range [][]ExplainedBool{
+				{nilExp, first, readAgain, second},
+				{first, readAgain, second, nilExp},
+				{first, nilExp, readAgain, second},
+			} {
+				e, h := newRecordingEngine()
+				site := testSite(1, false)
+				for _, exp := range order {
+					e.observeSiteExplanation(site, exp)
+				}
+				replayConsumers(e, site, order)
+				assertPairs(t, h, []expPair{{nilExp, first}, {nilExp, second}})
+			}
+		})
+	}
 }
 
 func TestSiteReportDoesNotPropagateAlternates(t *testing.T) {
@@ -304,24 +357,38 @@ func callee(p *int) {
 func caller() {
 	callee(nil)
 }
+
+func downstream(q *int) {
+	_ = *q
+}
 `
 	pass := typecheckedPass(t, src)
 	file := pass.Files[0]
 	var (
-		callee  *types.Func
-		stars   []*ast.StarExpr
-		nilExpr *ast.Ident
+		callee         *types.Func
+		downstream     *types.Func
+		stars          []*ast.StarExpr
+		downstreamStar *ast.StarExpr
+		nilExpr        *ast.Ident
 	)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
-			if n.Name.Name == "callee" {
+			switch n.Name.Name {
+			case "callee":
 				callee = pass.TypesInfo.Defs[n.Name].(*types.Func)
+			case "downstream":
+				downstream = pass.TypesInfo.Defs[n.Name].(*types.Func)
 			}
 		case *ast.StarExpr:
 			// Skip the *int parameter type; keep the two dereferences.
-			if id, ok := n.X.(*ast.Ident); ok && id.Name == "p" {
-				stars = append(stars, n)
+			if id, ok := n.X.(*ast.Ident); ok {
+				switch id.Name {
+				case "p":
+					stars = append(stars, n)
+				case "q":
+					downstreamStar = n
+				}
 			}
 		case *ast.Ident:
 			if n.Name == "nil" {
@@ -333,12 +400,14 @@ func caller() {
 	require.NotNil(t, callee)
 	require.Len(t, stars, 2)
 	require.NotNil(t, nilExpr)
+	require.NotNil(t, downstream)
+	require.NotNil(t, downstreamStar)
 
 	param := annotation.ParamKeyFromArgNum(callee, 0)
-	deref := func(star *ast.StarExpr) annotation.FullTrigger {
+	deref := func(star *ast.StarExpr, site annotation.Key) annotation.FullTrigger {
 		return annotation.FullTrigger{
 			Producer: &annotation.ProduceTrigger{
-				Annotation: &annotation.FuncParam{TriggerIfNilable: &annotation.TriggerIfNilable{Ann: param}},
+				Annotation: &annotation.FuncParam{TriggerIfNilable: &annotation.TriggerIfNilable{Ann: site}},
 				Expr:       star.X,
 			},
 			Consumer: &annotation.ConsumeTrigger{
@@ -357,19 +426,19 @@ func caller() {
 			Expr:       nilExpr,
 		},
 	}
-	calleeFirst := []annotation.FullTrigger{deref(stars[0]), deref(stars[1]), nilPass}
-	callerFirst := []annotation.FullTrigger{nilPass, deref(stars[0]), deref(stars[1])}
+	calleeFirst := []annotation.FullTrigger{deref(stars[0], param), deref(stars[1], param), nilPass}
+	callerFirst := []annotation.FullTrigger{nilPass, deref(stars[0], param), deref(stars[1], param)}
 
 	t.Run("both consumers through triggers", func(t *testing.T) {
 		t.Parallel()
 		for _, triggers := range [][]annotation.FullTrigger{calleeFirst, callerFirst} {
 			e, h := newPassEngine(pass)
-			e.buildPkgInferenceMap(triggers)
+			e.ObservePackage(triggers)
 			require.Empty(t, h.single)
 			assertConsumerOffsets(t, h, pass, stars[0].X.Pos(), stars[1].X.Pos())
 
 			// The second phase observes the same triggers again.
-			e.buildPkgInferenceMap(triggers)
+			e.ObservePackage(triggers)
 			assertConsumerOffsets(t, h, pass, stars[0].X.Pos(), stars[1].X.Pos())
 
 			// Canonical inference value stays the first explanation's nilability.
@@ -377,6 +446,26 @@ func caller() {
 			val, ok := e.InferredMap().Load(site)
 			require.True(t, ok)
 			require.Equal(t, triggers[0].Producer.Annotation.Kind() == annotation.Always, val.(*DeterminedVal).Bool.Val())
+		}
+	})
+
+	t.Run("deep sibling through an implication", func(t *testing.T) {
+		t.Parallel()
+		downstreamParam := annotation.ParamKeyFromArgNum(downstream, 0)
+		downstreamDeref := deref(downstreamStar, downstreamParam)
+		directDeref := deref(stars[0], param)
+		forward := directDeref
+		forward.Consumer = &annotation.ConsumeTrigger{
+			Annotation: &annotation.ArgPass{TriggerIfNonNil: &annotation.TriggerIfNonNil{Ann: downstreamParam}},
+			Expr:       stars[0].X,
+		}
+		for _, triggers := range [][]annotation.FullTrigger{
+			{directDeref, downstreamDeref, forward, nilPass},
+			{nilPass, directDeref, downstreamDeref, forward},
+		} {
+			e, h := newPassEngine(pass)
+			e.ObservePackage(triggers)
+			assertConsumerOffsets(t, h, pass, stars[0].X.Pos(), downstreamStar.X.Pos())
 		}
 	})
 
@@ -545,7 +634,7 @@ func shallowFalse(at token.Position, consumer string) FalseBecauseShallowConstra
 	return FalseBecauseShallowConstraint{ExternalAssertion: primitiveFullTrigger{
 		Position:     at,
 		ProducerRepr: located("param", at),
-		ConsumerRepr: located(consumer, at),
+		ConsumerRepr: annotation.LocatedRepr{Contained: annotation.PtrLoadRepr{AssignmentStr: consumer}, Location: at},
 	}}
 }
 

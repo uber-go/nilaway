@@ -89,7 +89,7 @@ func testInference11() {
 // The primary diagnostic is the first dereference; the parenthetical names the second.
 
 func groupCalleeFirst(p *int) {
-	_ = *p //want `(?s)dereferenced.*other place\(s\): "errormessage/errormessage-with-inference\.go:93:7"`
+	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:93:7"`
 	_ = *p
 }
 
@@ -102,6 +102,6 @@ func callGroupCalleeAfter() {
 }
 
 func groupCalleeAfter(p *int) {
-	_ = *p //want `(?s)dereferenced.*other place\(s\): "errormessage/errormessage-with-inference\.go:106:7"`
+	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:106:7"`
 	_ = *p
 }
