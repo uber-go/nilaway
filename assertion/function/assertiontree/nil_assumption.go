@@ -102,10 +102,20 @@ func newNilAssumptions(
 func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map[*types.Var]struct{}) {
 	declared = make(map[*types.Var]struct{})
 	unstable = make(map[*types.Var]struct{})
-	record := func(set map[*types.Var]struct{}, expr ast.Expr) {
+	recordDeclared := func(expr ast.Expr) {
+		// Use info.Defs rather than info.ObjectOf so redeclarations like "x, ok := ..." do not
+		// pull variables whose defining write is invisible to stripOnWrite (such as type-switch
+		// variables in info.Implicits) into declared.
+		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			if variable, ok := info.Defs[ident].(*types.Var); ok {
+				declared[variable] = struct{}{}
+			}
+		}
+	}
+	recordUnstable := func(expr ast.Expr) {
 		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
 			if variable, ok := info.ObjectOf(ident).(*types.Var); ok {
-				set[variable] = struct{}{}
+				unstable[variable] = struct{}{}
 			}
 		}
 	}
@@ -120,9 +130,9 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 			case *ast.AssignStmt:
 				for _, lhs := range node.Lhs {
 					if insideClosure {
-						record(unstable, lhs)
+						recordUnstable(lhs)
 					} else if node.Tok == token.DEFINE {
-						record(declared, lhs)
+						recordDeclared(lhs)
 					}
 				}
 			case *ast.ValueSpec:
@@ -130,21 +140,21 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 					break
 				}
 				for _, name := range node.Names {
-					record(declared, name)
+					recordDeclared(name)
 				}
 			case *ast.RangeStmt:
-				// The preprocessor rewrites range clauses into assignments that stripOnWrite sees,
-				// but it gives up silently when the CFG has an unexpected shape, so ranged
-				// variables are excluded outright rather than trusting that rewrite.
-				record(unstable, node.Key)
-				record(unstable, node.Value)
+				// go/cfg places range assignments outside the loop back-edge (KindRangeLoop), and
+				// the preprocessor's rewrite into assignments gives up silently when the CFG has
+				// an unexpected shape, so ranged variables are excluded outright.
+				recordUnstable(node.Key)
+				recordUnstable(node.Value)
 			case *ast.UnaryExpr:
 				if node.Op == token.AND {
-					record(unstable, node.X)
+					recordUnstable(node.X)
 				}
 			case *ast.SelectorExpr:
 				if takesAddressImplicitly(node, info) {
-					record(unstable, node.X)
+					recordUnstable(node.X)
 				}
 			}
 			return true
@@ -255,12 +265,7 @@ func (assumptions *nilAssumptions) stripOnWrite(root *RootAssertionNode, node as
 	}
 
 	carriesStale := func(consumer *annotation.ConsumeTrigger) bool {
-		for _, nonce := range stale {
-			if consumer.Guards.Contains(nonce) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(stale, consumer.Guards.Contains)
 	}
 	mapConsumers(root, func(consumers []*annotation.ConsumeTrigger) []*annotation.ConsumeTrigger {
 		if !slices.ContainsFunc(consumers, carriesStale) {

@@ -75,7 +75,7 @@ func writeInLoop(y *int) int {
 		return 0
 	}
 	total := 0
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if x == nil {
 			total += *y //want "dereferenced"
 		}
@@ -159,6 +159,30 @@ func closureWrittenLocal(y *int) int {
 	func() { x = nilableInt() }()
 	if x == nil {
 		return *y //want "dereferenced"
+	}
+	return 1
+}
+
+func typeSwitchRedeclInLoop(items []any, flags []bool) int {
+	z := new(int)
+	for i := range items {
+		switch x := items[i].(type) {
+		case *int:
+			if flags[i] {
+				if x == nil {
+					return *z //want "dereferenced"
+				}
+			} else {
+				z = nil
+				if x == nil {
+					return 0
+				}
+				continue
+			}
+			x, ok := twoNilableInts()
+			_, _ = x, ok
+			return 2
+		}
 	}
 	return 1
 }
