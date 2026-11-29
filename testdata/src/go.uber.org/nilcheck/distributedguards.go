@@ -152,7 +152,7 @@ func unguardedJoin(x, y *int, flag bool) int {
 // nilable(x, y)
 func insideLoop(x, y *int) int {
 	total := 0
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if x == nil && y == nil {
 			return 0
 		}
@@ -167,4 +167,50 @@ func insideLoop(x, y *int) int {
 // nilable(x)
 func singleCheckStillReports(x *int) int {
 	return *x //want "dereferenced"
+}
+
+type aliasCounterPtr = *counter
+
+func (c aliasCounterPtr) aliasReset() {
+	*c = nil
+}
+
+// nilable(y)
+func implicitAddressTakenAliasReceiver(y *int) int {
+	x := counter{1}
+	if x == nil {
+		return 0
+	}
+	x.aliasReset()
+	if x == nil {
+		return *y //want "dereferenced"
+	}
+	return 1
+}
+
+type guardedPtr = *guarded
+
+func (g *guarded) touch() {}
+
+// nilable(g, y)
+func aliasPointerOperand(g guardedPtr, y *int) int {
+	if g == nil {
+		return 0
+	}
+	g.touch()
+	if g == nil {
+		return *y
+	}
+	return 1
+}
+
+// nilable(xs, xs[])
+func sliceElemInDeadNilBranch(xs []*int) int {
+	if xs == nil {
+		return 0
+	}
+	if xs == nil {
+		return *xs[0]
+	}
+	return 1
 }

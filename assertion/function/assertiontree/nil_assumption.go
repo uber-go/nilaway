@@ -174,8 +174,8 @@ func takesAddressImplicitly(sel *ast.SelectorExpr, info *types.Info) bool {
 
 	// A method value always selects a *types.Func that has a receiver.
 	receiver := selection.Obj().(*types.Func).Signature().Recv()
-	_, receiverIsPointer := receiver.Type().(*types.Pointer)
-	_, operandIsPointer := info.TypeOf(sel.X).(*types.Pointer)
+	_, receiverIsPointer := types.Unalias(receiver.Type()).(*types.Pointer)
+	_, operandIsPointer := types.Unalias(info.TypeOf(sel.X)).(*types.Pointer)
 	return receiverIsPointer && !operandIsPointer
 }
 
