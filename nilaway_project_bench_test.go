@@ -16,6 +16,7 @@ package nilaway
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -25,7 +26,10 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-const _grpcModule = "google.golang.org/grpc"
+const (
+	_grpcModule  = "google.golang.org/grpc"
+	_grpcVersion = "v1.72.2"
+)
 
 // BenchmarkNilAwayProject measures warm, in-process analysis of a realistic
 // package graph. The corpus is prepared outside the benchmark, and neither
@@ -41,14 +45,24 @@ func BenchmarkNilAwayProject(b *testing.B) {
 		b.Skip(message)
 	}
 
-	b.Run("grpc-v1.72.2", func(b *testing.B) {
+	// The preparation script supplies the module's canonical cache directory.
+	// Use that cache for corpus imports even if the CodSpeed Go runner
+	// replaces GOMODCACHE when launching benchmarks.
+	dir = filepath.Clean(dir)
+	namespace := filepath.Dir(dir)
+	cache := filepath.Dir(namespace)
+	if filepath.Base(namespace) != "google.golang.org" || filepath.Base(dir) != "grpc@"+_grpcVersion || !filepath.IsAbs(cache) {
+		b.Fatalf("expected %s@%s in an absolute Go module cache path, got %q", _grpcModule, _grpcVersion, dir)
+	}
+
+	b.Run("grpc-"+_grpcVersion, func(b *testing.B) {
 		setBenchmarkFlags(b, _grpcModule)
 		roots := loadBenchmarkPackages(b, &packages.Config{
 			Dir:  dir,
 			Mode: packages.LoadAllSyntax | packages.NeedModule,
 			Env: append(os.Environ(),
 				"GOWORK=off", "GOENV=off", "GO111MODULE=on", "GOTOOLCHAIN=local",
-				"GOPACKAGESDRIVER=off", "GOPROXY=off", "GONOPROXY=none", "GOFLAGS=-mod=readonly",
+				"GOPACKAGESDRIVER=off", "GOPROXY=off", "GONOPROXY=none", "GOFLAGS=-mod=readonly", "GOMODCACHE="+cache,
 				"GOOS=linux", "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED=0",
 			),
 		}, ".")
