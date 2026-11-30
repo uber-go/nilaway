@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"slices"
 	"strings"
 
 	"go.uber.org/nilaway/config"
@@ -162,14 +163,21 @@ func attachAdditionalConsumers(groups, ordinary, additional []conflict, grouping
 			byPath[pathString(c.flow.nilPath)] = i
 		}
 	}
+	touched := make(map[int]struct{})
 	for _, c := range additional {
 		if !c.directArgument || seen[c.position] {
 			continue
 		}
 		if i, ok := byPath[pathString(c.flow.nilPath)]; ok {
 			groups[i].addSimilarConflict(c)
+			touched[i] = struct{}{}
 			seen[c.position] = true
 		}
+	}
+	for i := range touched {
+		slices.SortStableFunc(groups[i].similarConflicts, func(a, b *conflict) int {
+			return compareConflictPosition(*a, *b)
+		})
 	}
 	return groups
 }
