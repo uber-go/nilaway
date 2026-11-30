@@ -45,18 +45,31 @@ func BenchmarkNilAway(b *testing.B) {
 func benchmarkPackage(b *testing.B, pattern string) {
 	b.Helper()
 
-	setFlag(b, config.IncludePkgsFlag, pattern)
+	setBenchmarkFlags(b, pattern)
+	pkgs := loadBenchmarkPackages(b, &packages.Config{
+		Mode: packages.LoadAllSyntax | packages.NeedModule,
+	}, pattern)
+	b.ReportAllocs()
+
+	for b.Loop() {
+		analyzeBenchmarkPackages(b, pkgs)
+	}
+}
+
+func setBenchmarkFlags(b *testing.B, include string) {
+	b.Helper()
+
+	setFlag(b, config.IncludePkgsFlag, include)
 	setFlag(b, config.PrettyPrintFlag, "false")
 	setFlag(b, config.GroupErrorMessagesFlag, "false")
 	setFlag(b, config.ExcludePkgsFlag, "")
 	setFlag(b, config.ExcludeFileDocStringsFlag, "")
+}
 
-	pkgs, err := packages.Load(
-		&packages.Config{
-			Mode: packages.LoadAllSyntax | packages.NeedModule,
-		},
-		pattern,
-	)
+func loadBenchmarkPackages(b *testing.B, cfg *packages.Config, pattern string) []*packages.Package {
+	b.Helper()
+
+	pkgs, err := packages.Load(cfg, pattern)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -69,21 +82,24 @@ func benchmarkPackage(b *testing.B, pattern string) {
 		b.Fatal("errors loading packages (see above)")
 	}
 
-	b.ReportAllocs()
-	b.ResetTimer()
+	return pkgs
+}
 
-	for b.Loop() {
-		graph, err := checker.Analyze([]*analysis.Analyzer{Analyzer}, pkgs, nil)
-		if err != nil {
-			b.Fatal(err)
-		}
+func analyzeBenchmarkPackages(b *testing.B, pkgs []*packages.Package) *checker.Graph {
+	b.Helper()
 
-		for action := range graph.All() {
-			if action.Err != nil {
-				b.Fatalf("analysis of %s with %s failed: %v", action.Package.PkgPath, action.Analyzer.Name, action.Err)
-			}
+	graph, err := checker.Analyze([]*analysis.Analyzer{Analyzer}, pkgs, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for action := range graph.All() {
+		if action.Err != nil {
+			b.Fatalf("analysis of %s with %s failed: %v", action.Package.PkgPath, action.Analyzer.Name, action.Err)
 		}
 	}
+
+	return graph
 }
 
 func setFlag(b *testing.B, name, value string) {
