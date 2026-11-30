@@ -102,23 +102,6 @@ func newNilAssumptions(
 func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map[*types.Var]struct{}) {
 	declared = make(map[*types.Var]struct{})
 	unstable = make(map[*types.Var]struct{})
-	recordDeclared := func(expr ast.Expr) {
-		// Use info.Defs rather than info.ObjectOf so redeclarations like "x, ok := ..." do not
-		// pull variables whose defining write is invisible to stripOnWrite (such as type-switch
-		// variables in info.Implicits) into declared.
-		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			if variable, ok := info.Defs[ident].(*types.Var); ok {
-				declared[variable] = struct{}{}
-			}
-		}
-	}
-	recordUnstable := func(expr ast.Expr) {
-		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			if variable, ok := info.ObjectOf(ident).(*types.Var); ok {
-				unstable[variable] = struct{}{}
-			}
-		}
-	}
 
 	var walk func(subtree ast.Node, insideClosure bool)
 	walk = func(subtree ast.Node, insideClosure bool) {
@@ -130,9 +113,9 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 			case *ast.AssignStmt:
 				for _, lhs := range node.Lhs {
 					if insideClosure {
-						recordUnstable(lhs)
+						recordUnstable(unstable, info, lhs)
 					} else if node.Tok == token.DEFINE {
-						recordDeclared(lhs)
+						recordDeclared(declared, info, lhs)
 					}
 				}
 			case *ast.ValueSpec:
@@ -140,21 +123,21 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 					break
 				}
 				for _, name := range node.Names {
-					recordDeclared(name)
+					recordDeclared(declared, info, name)
 				}
 			case *ast.RangeStmt:
 				// go/cfg places range assignments outside the loop back-edge (KindRangeLoop), and
 				// the preprocessor's rewrite into assignments gives up silently when the CFG has
 				// an unexpected shape, so ranged variables are excluded outright.
-				recordUnstable(node.Key)
-				recordUnstable(node.Value)
+				recordUnstable(unstable, info, node.Key)
+				recordUnstable(unstable, info, node.Value)
 			case *ast.UnaryExpr:
 				if node.Op == token.AND {
-					recordUnstable(node.X)
+					recordUnstable(unstable, info, node.X)
 				}
 			case *ast.SelectorExpr:
 				if takesAddressImplicitly(node, info) {
-					recordUnstable(node.X)
+					recordUnstable(unstable, info, node.X)
 				}
 			}
 			return true
@@ -162,6 +145,27 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 	}
 	walk(body, false)
 	return declared, unstable
+}
+
+// recordDeclared adds the variable defined by expr, if any, to declared.
+func recordDeclared(declared map[*types.Var]struct{}, info *types.Info, expr ast.Expr) {
+	// Use info.Defs rather than info.ObjectOf so redeclarations like "x, ok := ..." do not
+	// pull variables whose defining write is invisible to stripOnWrite (such as type-switch
+	// variables in info.Implicits) into declared.
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if variable, ok := info.Defs[ident].(*types.Var); ok {
+			declared[variable] = struct{}{}
+		}
+	}
+}
+
+// recordUnstable adds the variable denoted by expr, if any, to unstable.
+func recordUnstable(unstable map[*types.Var]struct{}, info *types.Info, expr ast.Expr) {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if variable, ok := info.ObjectOf(ident).(*types.Var); ok {
+			unstable[variable] = struct{}{}
+		}
+	}
 }
 
 // takesAddressImplicitly reports whether sel is a pointer-receiver method selected on a value that

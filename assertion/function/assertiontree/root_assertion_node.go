@@ -143,7 +143,11 @@ func (r *RootAssertionNode) GetDeclaringIdent(obj types.Object) *ast.Ident {
 
 func (r *RootAssertionNode) computeDeclaringIdent(obj types.Object) *ast.Ident {
 	if path, ok := GetDeclaringPath(r.Pass(), obj.Pos(), obj.Pos()); ok && len(path) > 0 {
-		if ident, ok := path[0].(*ast.Ident); ok && ident.Name == obj.Name() {
+		// The identifier at the position of the object does not always denote it. The implicit
+		// variable of a type switch case clause is positioned at the symbolic variable in the
+		// switch header, e.g., `n` in `switch n := v.(type)`, which has no object of its own (see
+		// types.Info.Implicits). In that case we fall back to a fake identifier below.
+		if ident, ok := path[0].(*ast.Ident); ok && ident.Name == obj.Name() && r.Pass().TypesInfo.ObjectOf(ident) != nil {
 			return ident
 		}
 		// In case the declaration is package.ident
@@ -388,21 +392,8 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 			}
 		}
 	}
-	matchConsumeTriggers := func(
-		node AssertionNode,
-		producer *annotation.ProduceTrigger) {
-		for _, consumer := range node.ConsumeTriggers() {
-			r.AddNewTriggers(annotation.FullTrigger{
-				Producer: producer,
-				Consumer: consumer,
-			})
-		}
-
-		node.SetConsumeTriggers(nil)
-	}
-
 	// for any consumeTriggers as the indexed expr, directly match them with this produceTrigger
-	matchConsumeTriggers(node, producer)
+	r.matchConsumeTriggers(node, producer)
 
 	// 	now we search for any deeper consumeTriggers in our indexed subtree, trying to match them
 	// with default producers as we go. These default producers are constructed using the methods
@@ -415,7 +406,7 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 		for _, child := range node.Children() {
 			producingExpr := child.BuildExpr(producingSubexpr)
 
-			matchConsumeTriggers(child, &annotation.ProduceTrigger{
+			r.matchConsumeTriggers(child, &annotation.ProduceTrigger{
 				Annotation: child.DefaultTrigger(),
 				Expr:       producingExpr,
 			})
@@ -424,6 +415,19 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 	}
 
 	processChildren(producer.Expr, node)
+}
+
+// matchConsumeTriggers matches the consumeTriggers of the given node with the given produceTrigger
+// and removes them from the node.
+func (r *RootAssertionNode) matchConsumeTriggers(node AssertionNode, producer *annotation.ProduceTrigger) {
+	for _, consumer := range node.ConsumeTriggers() {
+		r.AddNewTriggers(annotation.FullTrigger{
+			Producer: producer,
+			Consumer: consumer,
+		})
+	}
+
+	node.SetConsumeTriggers(nil)
 }
 
 // GuardMatchBehavior as a type represents the set of possible effects of obtaining a guard match.
