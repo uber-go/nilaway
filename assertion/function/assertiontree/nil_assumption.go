@@ -100,68 +100,79 @@ func newNilAssumptions(
 // somewhere backpropagation cannot see: through their address, through a range clause, or inside a
 // nested function literal.
 func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map[*types.Var]struct{}) {
-	declared = make(map[*types.Var]struct{})
-	unstable = make(map[*types.Var]struct{})
-	recordDeclared := func(expr ast.Expr) {
-		// Use info.Defs rather than info.ObjectOf so redeclarations like "x, ok := ..." do not
-		// pull variables whose defining write is invisible to stripOnWrite (such as type-switch
-		// variables in info.Implicits) into declared.
-		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			if variable, ok := info.Defs[ident].(*types.Var); ok {
-				declared[variable] = struct{}{}
-			}
-		}
+	c := &varClassifier{
+		info:     info,
+		declared: make(map[*types.Var]struct{}),
+		unstable: make(map[*types.Var]struct{}),
 	}
-	recordUnstable := func(expr ast.Expr) {
-		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			if variable, ok := info.ObjectOf(ident).(*types.Var); ok {
-				unstable[variable] = struct{}{}
-			}
-		}
-	}
+	c.walk(body, false /* insideClosure */)
+	return c.declared, c.unstable
+}
 
-	var walk func(subtree ast.Node, insideClosure bool)
-	walk = func(subtree ast.Node, insideClosure bool) {
-		ast.Inspect(subtree, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.FuncLit:
-				walk(node.Body, true)
-				return false
-			case *ast.AssignStmt:
-				for _, lhs := range node.Lhs {
-					if insideClosure {
-						recordUnstable(lhs)
-					} else if node.Tok == token.DEFINE {
-						recordDeclared(lhs)
-					}
-				}
-			case *ast.ValueSpec:
+// varClassifier collects the results of classifyVars.
+type varClassifier struct {
+	info     *types.Info
+	declared map[*types.Var]struct{}
+	unstable map[*types.Var]struct{}
+}
+
+func (c *varClassifier) walk(subtree ast.Node, insideClosure bool) {
+	ast.Inspect(subtree, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			c.walk(node.Body, true /* insideClosure */)
+			return false
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
 				if insideClosure {
-					break
-				}
-				for _, name := range node.Names {
-					recordDeclared(name)
-				}
-			case *ast.RangeStmt:
-				// go/cfg places range assignments outside the loop back-edge (KindRangeLoop), and
-				// the preprocessor's rewrite into assignments gives up silently when the CFG has
-				// an unexpected shape, so ranged variables are excluded outright.
-				recordUnstable(node.Key)
-				recordUnstable(node.Value)
-			case *ast.UnaryExpr:
-				if node.Op == token.AND {
-					recordUnstable(node.X)
-				}
-			case *ast.SelectorExpr:
-				if takesAddressImplicitly(node, info) {
-					recordUnstable(node.X)
+					c.recordUnstable(lhs)
+				} else if node.Tok == token.DEFINE {
+					c.recordDeclared(lhs)
 				}
 			}
-			return true
-		})
+		case *ast.ValueSpec:
+			if insideClosure {
+				break
+			}
+			for _, name := range node.Names {
+				c.recordDeclared(name)
+			}
+		case *ast.RangeStmt:
+			// go/cfg places range assignments outside the loop back-edge (KindRangeLoop), and
+			// the preprocessor's rewrite into assignments gives up silently when the CFG has
+			// an unexpected shape, so ranged variables are excluded outright.
+			c.recordUnstable(node.Key)
+			c.recordUnstable(node.Value)
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				c.recordUnstable(node.X)
+			}
+		case *ast.SelectorExpr:
+			if takesAddressImplicitly(node, c.info) {
+				c.recordUnstable(node.X)
+			}
+		}
+		return true
+	})
+}
+
+func (c *varClassifier) recordDeclared(expr ast.Expr) {
+	// Use info.Defs rather than info.ObjectOf so redeclarations like "x, ok := ..." do not
+	// pull variables whose defining write is invisible to stripOnWrite (such as type-switch
+	// variables in info.Implicits) into declared.
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if variable, ok := c.info.Defs[ident].(*types.Var); ok {
+			c.declared[variable] = struct{}{}
+		}
 	}
-	walk(body, false)
-	return declared, unstable
+}
+
+func (c *varClassifier) recordUnstable(expr ast.Expr) {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if variable, ok := c.info.ObjectOf(ident).(*types.Var); ok {
+			c.unstable[variable] = struct{}{}
+		}
+	}
 }
 
 // takesAddressImplicitly reports whether sel is a pointer-receiver method selected on a value that
