@@ -140,11 +140,11 @@ func groupConflicts(allConflicts []conflict, pass *analysishelper.EnhancedPass) 
 
 // attachAdditionalConsumers keeps the existing group and its primary location.
 func attachAdditionalConsumers(groups, ordinary, additional []conflict, grouping bool) []conflict {
-	seen := make(map[token.Position]bool, len(ordinary))
-	for _, c := range ordinary {
-		seen[c.position] = true
-	}
 	if !grouping {
+		seen := make(map[token.Position]bool, len(ordinary))
+		for _, c := range ordinary {
+			seen[c.position] = true
+		}
 		for _, c := range additional {
 			if !seen[c.position] {
 				groups = append(groups, c)
@@ -157,6 +157,14 @@ func attachAdditionalConsumers(groups, ordinary, additional []conflict, grouping
 	if groups == nil {
 		return groups
 	}
+	type consumerKey struct {
+		path string
+		pos  token.Position
+	}
+	seen := make(map[consumerKey]bool, len(ordinary))
+	for _, c := range ordinary {
+		seen[consumerKey{path: pathString(c.flow.nilPath), pos: c.position}] = true
+	}
 	byPath := make(map[string]int, len(groups))
 	for i, c := range groups {
 		if len(c.flow.nilPath) != 0 {
@@ -165,13 +173,17 @@ func attachAdditionalConsumers(groups, ordinary, additional []conflict, grouping
 	}
 	touched := make(map[int]struct{})
 	for _, c := range additional {
-		if !c.directArgument || seen[c.position] {
+		if !c.directArgument {
 			continue
 		}
-		if i, ok := byPath[pathString(c.flow.nilPath)]; ok {
+		key := consumerKey{path: pathString(c.flow.nilPath), pos: c.position}
+		if seen[key] {
+			continue
+		}
+		if i, ok := byPath[key.path]; ok {
 			groups[i].addSimilarConflict(c)
 			touched[i] = struct{}{}
-			seen[c.position] = true
+			seen[key] = true
 		}
 	}
 	for i := range touched {

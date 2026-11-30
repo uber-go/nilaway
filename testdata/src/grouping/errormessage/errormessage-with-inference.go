@@ -105,3 +105,16 @@ func groupCalleeAfter(p *int) {
 	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:106:7"`
 	_ = *p
 }
+
+func groupTwoCallers(p *int) {
+	_ = *p
+	_ = *p //want `(?s)errormessage-with-inference\.go:115:18: literal .*dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:110:7"` `(?s)errormessage-with-inference\.go:119:18: literal .*dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:110:7"`
+}
+
+func callGroupTwoCallers1() {
+	groupTwoCallers(nil)
+}
+
+func callGroupTwoCallers2() {
+	groupTwoCallers(nil)
+}

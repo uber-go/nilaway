@@ -16,6 +16,7 @@ package diagnostic
 
 import (
 	"go/token"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,4 +54,43 @@ func TestAttachAdditionalConsumersSortsSimilarConflicts(t *testing.T) {
 	require.Equal(t, additional[0].position, groups[0].similarConflicts[2].position)
 	require.Contains(t, groups[0].String(),
 		`(Same nil source could also cause potential nil panic(s) at 3 other place(s): "example.go:2:2", "example.go:3:2", and "example.go:4:2".)`)
+}
+
+func TestAttachAdditionalConsumersDeduplicatesPerNilPath(t *testing.T) {
+	t.Parallel()
+
+	first := token.Position{Filename: "example.go", Offset: 5, Line: 1, Column: 2}
+	second := token.Position{Filename: "example.go", Offset: 15, Line: 2, Column: 2}
+	newConflict := func(producerRepr string, position token.Position, directArgument bool) conflict {
+		return conflict{
+			position: position,
+			flow: nilFlow{
+				nilPath:    []node{{producerRepr: producerRepr}},
+				nonnilPath: []node{{consumerPosition: position, consumerRepr: "dereferenced"}},
+			},
+			directArgument: directArgument,
+		}
+	}
+
+	ordinary := []conflict{
+		newConflict("nil from caller1", first, false),
+		newConflict("nil from caller2", first, false),
+	}
+	additional := []conflict{
+		newConflict("nil from caller1", second, true),
+		newConflict("nil from caller2", second, true),
+		newConflict("nil from caller1", second, true),
+		newConflict("nil from caller2", first, true),
+	}
+	reversed := slices.Clone(additional)
+	slices.Reverse(reversed)
+	for _, consumers := range [][]conflict{additional, reversed} {
+		groups := attachAdditionalConsumers(slices.Clone(ordinary), ordinary, consumers, true)
+		require.Len(t, groups, len(ordinary))
+		for i, group := range groups {
+			require.Len(t, group.similarConflicts, 1)
+			require.Equal(t, second, group.similarConflicts[0].position)
+			require.Equal(t, ordinary[i].flow.nilPath, group.similarConflicts[0].flow.nilPath)
+		}
+	}
 }
