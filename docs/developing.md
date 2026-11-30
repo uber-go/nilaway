@@ -19,6 +19,17 @@ make integration-test         # Run integration tests (using real drivers)
 make bench                    # Run benchmarks
 ```
 
+The CodSpeed workflow also benchmarks the pinned gRPC library on pull requests.
+It prepares the module and its dependencies before timing, then measures
+NilAway's in-process analysis of the Linux/amd64 package graph with cgo disabled.
+This measures neither package loading nor modular-driver fact serialization.
+The gRPC input is not a dependency of NilAway. To reproduce locally with Bash and `jq`:
+
+```bash
+corpus_dir=$(bash .github/scripts/prepare-grpc-benchmark.sh) &&
+  NILAWAY_BENCH_GRPC_DIR="$corpus_dir" go test -run='^$' -bench='^BenchmarkNilAwayProject$' -benchmem .
+```
+
 Test packages under `testdata/src/go.uber.org` must use the default configuration and should be
 safe to run in parallel. Tests that require special flags must run serially, with their packages
 placed directly under `testdata/src` instead.
