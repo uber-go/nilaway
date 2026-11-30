@@ -143,7 +143,11 @@ func (r *RootAssertionNode) GetDeclaringIdent(obj types.Object) *ast.Ident {
 
 func (r *RootAssertionNode) computeDeclaringIdent(obj types.Object) *ast.Ident {
 	if path, ok := GetDeclaringPath(r.Pass(), obj.Pos(), obj.Pos()); ok && len(path) > 0 {
-		if ident, ok := path[0].(*ast.Ident); ok && ident.Name == obj.Name() {
+		// The identifier at the position of the object does not always denote it. The implicit
+		// variable of a type switch case clause is positioned at the symbolic variable in the
+		// switch header, e.g., `n` in `switch n := v.(type)`, which has no object of its own (see
+		// types.Info.Implicits). In that case we fall back to a fake identifier below.
+		if ident, ok := path[0].(*ast.Ident); ok && ident.Name == obj.Name() && r.Pass().TypesInfo.ObjectOf(ident) != nil {
 			return ident
 		}
 		// In case the declaration is package.ident
