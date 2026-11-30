@@ -19,7 +19,7 @@ jobs:
     runs-on: codspeed-macro
     env:
       CODSPEED_PERF_UNWINDING_MODE: fp
-      NILAWAY_BENCH_REQUIRE_GRPC: "1"
+      NILAWAY_BENCH_REQUIRE_FX: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -31,15 +31,15 @@ jobs:
           cache: true
           cache-dependency-path: |
             **/go.sum
-            .github/scripts/prepare-grpc-benchmark.sh
+            .github/scripts/prepare-fx-benchmark.sh
 
       - name: Download dependencies
         run: go mod download
 
-      - name: Prepare pinned gRPC benchmark corpus
+      - name: Prepare pinned Fx benchmark corpus
         run: |
-          corpus_dir=$(bash .github/scripts/prepare-grpc-benchmark.sh)
-          echo "NILAWAY_BENCH_GRPC_DIR=$corpus_dir" >> "$GITHUB_ENV"
+          corpus_dir=$(bash .github/scripts/prepare-fx-benchmark.sh)
+          echo "NILAWAY_BENCH_FX_DIR=$corpus_dir" >> "$GITHUB_ENV"
 
       - name: Run benchmarks
         uses: CodSpeedHQ/action@v5
