@@ -422,8 +422,10 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 	// for a function declaration, accumulate its parameters from an *ast.Fieldlist object
 	// listing them, look them up in the docstring, and return an equally long list of
 	// annotationVals
-	accFromFieldList := func(set nilabilitySet, fieldList *ast.FieldList, isParamList bool,
-		isCallSiteAnnotation bool) []Val {
+	// The parameter indices are passed explicitly rather than captured, so that function literals
+	// calling accFromFieldList capture them too, which the NilAway self-check relies on.
+	accFromFieldList := func(paramIndices map[*types.Var]int, set nilabilitySet, fieldList *ast.FieldList,
+		isParamList bool, isCallSiteAnnotation bool) []Val {
 		if fieldList == nil {
 			// this is included for nil-safety
 			return nil
@@ -448,7 +450,7 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 					declFld := pass.TypesInfo.ObjectOf(name).(*types.Var)
 
 					// for each named field, check the docstring for its Annotation and append that
-					paramIndexMap[declFld] = len(annVals)
+					paramIndices[declFld] = len(annVals)
 
 					var fieldType types.Type
 					if t, ok := field.Type.(*ast.Ellipsis); ok {
@@ -481,7 +483,11 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 			if len(decl.Recv.List) > 1 {
 				pass.Panic(fmt.Sprintf("Multiple receivers found for method %s", decl.Name), decl.Pos())
 			}
-			return accFromFieldList(set, decl.Recv, false, false)[0]
+			// There is exactly one receiver here, so recvVals is not empty. The length check is
+			// only there for the NilAway self-check.
+			if recvVals := accFromFieldList(paramIndexMap, set, decl.Recv, false, false); len(recvVals) > 0 {
+				return recvVals[0]
+			}
 		}
 		return EmptyVal
 	}
@@ -493,8 +499,8 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 				case *ast.FuncDecl:
 					funcObj := pass.TypesInfo.ObjectOf(decl.Name).(*types.Func)
 					set := nilabilityFromCommentGroup(decl.Doc)
-					funcParamAnnMap[funcObj] = accFromFieldList(set, decl.Type.Params, true, false)
-					funcRetAnnMap[funcObj] = accFromFieldList(set, decl.Type.Results, false, false)
+					funcParamAnnMap[funcObj] = accFromFieldList(paramIndexMap, set, decl.Type.Params, true, false)
+					funcRetAnnMap[funcObj] = accFromFieldList(paramIndexMap, set, decl.Type.Results, false, false)
 					funcRecvAnnMap[funcObj] = readRecvAnnotations(decl, set)
 					// store the mapping from the function object to the ast node.
 					funcObjToFuncDecl[funcObj] = decl
@@ -533,13 +539,6 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 
 							docNilabilitySet := readDocNilabilitySet(spec.Doc)
 
-							// readDeepNilability is called on type declarations of maps, slices, and
-							// pointers to see if their contained values are nilable
-							readDeepNilability := func() {
-								typeName := pass.TypesInfo.ObjectOf(spec.Name).(*types.TypeName)
-								deepTypeAnnMap[typeName] =
-									docNilabilitySet.checkNilability(spec.Name.Name, typeOf(spec.Type))
-							}
 							var handleTypeVal func(expr ast.Expr)
 							handleTypeVal = func(expr ast.Expr) {
 								switch typeVal := expr.(type) {
@@ -558,8 +557,8 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 											// this is the common case - a simply declared method
 											set := nilabilityFromCommentGroup(method.Doc)
 											funcObj := pass.TypesInfo.ObjectOf(method.Names[0]).(*types.Func)
-											funcParamAnnMap[funcObj] = accFromFieldList(set, method.Type.(*ast.FuncType).Params, true, false)
-											funcRetAnnMap[funcObj] = accFromFieldList(set, method.Type.(*ast.FuncType).Results, false, false)
+											funcParamAnnMap[funcObj] = accFromFieldList(paramIndexMap, set, method.Type.(*ast.FuncType).Params, true, false)
+											funcRetAnnMap[funcObj] = accFromFieldList(paramIndexMap, set, method.Type.(*ast.FuncType).Results, false, false)
 										case 0:
 										// this is the case of inheritance - i.e. a method with another
 										// method named within it, in this case the identifiers will
@@ -570,12 +569,12 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 											panic("unrecognized case - method with > 1 names")
 										}
 									}
-								case *ast.StarExpr:
-									readDeepNilability()
-								case *ast.MapType:
-									readDeepNilability()
-								case *ast.ArrayType:
-									readDeepNilability()
+								case *ast.StarExpr, *ast.MapType, *ast.ArrayType:
+									// type declarations of pointers, maps, and slices are checked to see
+									// if their contained values are nilable
+									typeName := pass.TypesInfo.ObjectOf(spec.Name).(*types.TypeName)
+									deepTypeAnnMap[typeName] =
+										docNilabilitySet.checkNilability(spec.Name.Name, typeOf(spec.Type))
 								case *ast.Ident: // type alias - do nothing
 								case *ast.SelectorExpr: // type alias - do nothing
 								case *ast.FuncType: // function type - do nothing (for now)
@@ -654,12 +653,12 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 					"mappings should have been set up.")
 			}
 			callSite := CallSite{Fun: funcObj, Location: pass.PosToLocation(expr.Pos())}
-			for i, val := range accFromFieldList(set, funcDecl.Type.Params, true, true) {
+			for i, val := range accFromFieldList(paramIndexMap, set, funcDecl.Type.Params, true, true) {
 				argLoc := pass.PosToLocation(expr.Args[i].Pos())
 				funcCallSiteParamAnnMap[callSite] = append(funcCallSiteParamAnnMap[callSite],
 					ArgLocAndVal{Location: argLoc, Val: val})
 			}
-			funcCallSiteRetAnnMap[callSite] = accFromFieldList(set, funcDecl.Type.Results, false, true)
+			funcCallSiteRetAnnMap[callSite] = accFromFieldList(paramIndexMap, set, funcDecl.Type.Results, false, true)
 			// keep searching for nested CallExpr nodes.
 			return true
 		})

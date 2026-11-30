@@ -294,7 +294,7 @@ func (p *Preprocessor) canonicalizeConditional(graph *cfg.CFG, thisBlock *cfg.Bl
 	replaceCond := func(node ast.Node) { thisBlock.Nodes[len(thisBlock.Nodes)-1] = node } // The conditional expr is the last node in the block.
 	replaceTrueBranch := func(block *cfg.Block) { thisBlock.Succs[0] = block }
 	replaceFalseBranch := func(block *cfg.Block) { thisBlock.Succs[1] = block }
-	swapTrueFalseBranches := func() { replaceTrueBranch(falseBranch); replaceFalseBranch(trueBranch) }
+	swapTrueFalseBranches := func() { thisBlock.Succs[0], thisBlock.Succs[1] = falseBranch, trueBranch }
 
 	cond, ok := thisBlock.Nodes[len(thisBlock.Nodes)-1].(ast.Expr)
 	if !ok {

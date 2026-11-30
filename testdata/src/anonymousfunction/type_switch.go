@@ -64,3 +64,25 @@ func typeSwitchNilFlowFromClosure(v any) {
 		}
 	}()
 }
+
+// typeSwitchBindingCapturedByFuncLit checks a function literal that captures the binding of a type
+// switch in the enclosing function. The captured variable is the implicit variable of the case
+// clause, which is positioned at `n` in the switch header. That identifier has no object of its
+// own, so it must not stand for the captured variable when analyzing the function literal, which
+// used to make the analysis panic and hide the diagnostics of the package. The nil flow from `t`
+// checks that the function literal is analyzed.
+func typeSwitchBindingCapturedByFuncLit(v any) {
+	var t *int
+	switch n := v.(type) {
+	case string:
+		func() {
+			_ = len(n)
+			print(*t) //want "unassigned variable `t`"
+		}()
+	case *int:
+		// As outside of function literals, the binding is not tracked as nilable here.
+		func() {
+			print(*n)
+		}()
+	}
+}
