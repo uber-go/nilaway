@@ -392,21 +392,8 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 			}
 		}
 	}
-	matchConsumeTriggers := func(
-		node AssertionNode,
-		producer *annotation.ProduceTrigger) {
-		for _, consumer := range node.ConsumeTriggers() {
-			r.AddNewTriggers(annotation.FullTrigger{
-				Producer: producer,
-				Consumer: consumer,
-			})
-		}
-
-		node.SetConsumeTriggers(nil)
-	}
-
 	// for any consumeTriggers as the indexed expr, directly match them with this produceTrigger
-	matchConsumeTriggers(node, producer)
+	r.matchConsumeTriggers(node, producer)
 
 	// 	now we search for any deeper consumeTriggers in our indexed subtree, trying to match them
 	// with default producers as we go. These default producers are constructed using the methods
@@ -419,7 +406,7 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 		for _, child := range node.Children() {
 			producingExpr := child.BuildExpr(producingSubexpr)
 
-			matchConsumeTriggers(child, &annotation.ProduceTrigger{
+			r.matchConsumeTriggers(child, &annotation.ProduceTrigger{
 				Annotation: child.DefaultTrigger(),
 				Expr:       producingExpr,
 			})
@@ -428,6 +415,19 @@ func (r *RootAssertionNode) triggerProductions(node AssertionNode, producer *ann
 	}
 
 	processChildren(producer.Expr, node)
+}
+
+// matchConsumeTriggers matches the consumeTriggers of the given node with the given produceTrigger
+// and removes them from the node.
+func (r *RootAssertionNode) matchConsumeTriggers(node AssertionNode, producer *annotation.ProduceTrigger) {
+	for _, consumer := range node.ConsumeTriggers() {
+		r.AddNewTriggers(annotation.FullTrigger{
+			Producer: producer,
+			Consumer: consumer,
+		})
+	}
+
+	node.SetConsumeTriggers(nil)
 }
 
 // GuardMatchBehavior as a type represents the set of possible effects of obtaining a guard match.

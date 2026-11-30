@@ -161,10 +161,17 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 				"passed to a deep read such as an index - a case that should result in a type error")
 		}
 
-		if rproducers != nil && rproducers[0].IsDeep() {
+		// Only deep producers have a deep trigger, so deep is non-nil exactly when
+		// rproducers[0].IsDeep() holds. Checking deep itself lets the NilAway self-check see that it
+		// is not nil below.
+		var deep *annotation.ProduceTrigger
+		if len(rproducers) > 0 {
+			deep = rproducers[0].GetDeep()
+		}
+		if deep != nil {
 			return []producer.ParsedProducer{producer.DeepParsedProducer{
 				ShallowProducer: &annotation.ProduceTrigger{
-					Annotation: rproducers[0].GetDeep().Annotation,
+					Annotation: deep.Annotation,
 					Expr:       expr,
 				},
 				// there is no possible source for a doubly deep nilability annotation except
