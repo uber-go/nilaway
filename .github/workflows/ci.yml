@@ -44,8 +44,6 @@ jobs:
     name: Test (${{ matrix.go }}${{ matrix.os != 'ubuntu-latest' && format(', {0}', matrix.os) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      CGO_ENABLED: "1" # Required by the race detector.
     strategy:
       # A failure on one OS or Go version should not hide the other results.
       fail-fast: false
@@ -82,14 +80,16 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+      # Omit -race on macOS and Windows: Linux already runs -race on every Go version,
+      # while -race hits TSan commit-limit OOM on Windows and exceeds the 20m timeout on macOS.
       - name: Test root module
         if: matrix.os != 'ubuntu-latest'
-        run: go test -race -timeout=20m -p=1 ./...
+        run: go test -timeout=20m -p=1 ./...
 
       - name: Test tools module
         if: matrix.os != 'ubuntu-latest'
         working-directory: tools
-        run: go test -race -timeout=20m -p=1 ./...
+        run: go test -timeout=20m -p=1 ./...
 
   integration-test:
     name: Integration Test
