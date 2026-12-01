@@ -1,0 +1,24 @@
+# Expected failures
+
+A tracked reproducer is a small Go package for a known analyzer bug. This check reports whether the package's diagnostics match its expected behavior on two committed revisions. It does not run the fixture code, replace regular tests, or establish that the entire issue is fixed.
+
+## Run locally
+
+From the repository root, with Go installed:
+
+```sh
+make expected-failures ARGS='-base main -candidate HEAD'
+```
+
+Commit the changes you want to analyze. The command uses the current checkout's harness but runs the analyzers from two temporary Git worktrees. The user's files, index, and branch are not switched. It prints the resolved revisions and Go version. Exit is nonzero for a regression, invalid enrollment, or an invalid comparison. A legitimately empty corpus prints `No tracked reproducers; no comparison.`
+
+## Fixture contract
+
+Use `testdata/expectedfailures/src/go.uber.org/xfail/issue<N>/case.go`, with `package issue<N>`, where `<N>` is the GitHub issue number. Keep just the minimal self-contained reproduction; don't import dependencies or use build constraints or line directives. Put one marker per physical source line with a single diagnostic site:
+
+- `// xfail:fp`: base incorrectly reports here; the corrected analyzer should not report.
+- `// xfail:fn`: base incorrectly misses a finding; the corrected analyzer should report here.
+
+An unmarked or duplicate finding prevents a verdict. Failed or incomplete analysis does not count as zero findings. The count in the report is the number of sites with **expected** behavior, not the number of findings.
+
+An established fixture comes from the base revision and is run unchanged on both revisions, even when the candidate edits or deletes it. The report calls out that edit or removal. A new fixture is run on both sides and is eligible only if both reproduce its documented known failure. If the candidate already makes a new case pass, use an ordinary regression test instead.
