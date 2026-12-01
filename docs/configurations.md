@@ -55,6 +55,12 @@ A boolean flag enabling experimental support in NilAway for more sophisticated t
 
 Added in v0.1.0
 
+#### `experimental-struct-init-v2`
+
+> Default `false`
+
+A boolean flag enabling experimental allocation-site-sensitive struct initialization analysis (v2), an alternative to `experimental-struct-init` that tracks struct field initialization per allocation site. Like other experimental flags, it may produce false positives and its interface may change or be removed in the future.
+
 #### `experimental-anonymous-function`
 
 > Default `false`
@@ -114,6 +120,10 @@ Flags can be specified directly on the command line:
 ```
 nilaway -flag1 <VALUE> -flag2 <VALUE> ./...
 ```
+
+### GitHub Action
+
+When using the composite GitHub Action in [`.github/actions/nilaway`](../.github/actions/nilaway/README.md), common scoping and experimental flags are passed as `with:` inputs (`packages`, `exclude-pkgs`, `exclude-file-docstrings`, `exclude-test-files`, `experimental-*`). See [`.github/actions/nilaway/README.md`](../.github/actions/nilaway/README.md) for the complete input reference.
 
 ### golangci-lint
 

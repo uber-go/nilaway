@@ -5,11 +5,21 @@ on:
     paths:
       - ".github/actions/nilaway/**"
       - ".github/workflows/nilaway-action.yml"
+      - "cmd/nilaway/**"
+      - "config/**"
+      - "accumulation/analyzer.go"
+      - "go.mod"
+      - "go.sum"
   push:
-    branches: [main]
+    branches: [ main ]
     paths:
       - ".github/actions/nilaway/**"
       - ".github/workflows/nilaway-action.yml"
+      - "cmd/nilaway/**"
+      - "config/**"
+      - "accumulation/analyzer.go"
+      - "go.mod"
+      - "go.sum"
   workflow_dispatch:
 
 permissions:
@@ -17,28 +27,57 @@ permissions:
 
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    name: Smoke
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.26.x", "1.27.x"]
+        include:
+          - os: ubuntu-latest
+            go: "1.26.x"
+          - os: ubuntu-latest
+            go: "1.27.x"
+          - os: macos-latest
+            go: "1.26.x"
+          - os: windows-latest
+            go: "1.26.x"
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out repository
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
-          cache-dependency-path: .github/actions/nilaway/nilaway-version.txt
+          cache-dependency-path: |
+            .github/actions/nilaway/nilaway-version.txt
+            go.sum
+
       - name: Run wrapper tests
-        run: python3 -B -m unittest discover -s .github/actions/nilaway -p 'test_*.py'
+        shell: bash
+        run: |
+          py=""
+          for candidate in python3 python; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -I -c 'import sys; raise SystemExit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+              py="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$py" ]]; then
+            echo "::error title=NilAway action tests failed::Python 3.10+ is required"
+            exit 1
+          fi
+          "$py" -X utf8 -B -m unittest discover -s .github/actions/nilaway -p 'test_*.py' -v
 
       - name: Scan a clean module
         id: clean
         uses: ./.github/actions/nilaway
         with:
           working-directory: .github/actions/nilaway/testdata/clean
+
       - name: Warn about a finding from an experimental check
         id: warn
         uses: ./.github/actions/nilaway
@@ -46,12 +85,21 @@ jobs:
           working-directory: .github/actions/nilaway/testdata/experimental
           experimental-anonymous-function: "true"
           fail-on-findings: "false"
+
       - name: Fail on a cross-package finding
         id: strict
         continue-on-error: true
         uses: ./.github/actions/nilaway
         with:
           working-directory: .github/actions/nilaway/testdata/cross-package
+
+      - name: Scope scan with packages input
+        id: scoped
+        uses: ./.github/actions/nilaway
+        with:
+          working-directory: .github/actions/nilaway/testdata/cross-package
+          packages: ./source
+
       - name: Check step results and finding counts
         shell: bash
         env:
@@ -59,7 +107,9 @@ jobs:
           WARN_COUNT: ${{ steps.warn.outputs.finding-count }}
           STRICT_OUTCOME: ${{ steps.strict.outcome }}
           STRICT_COUNT: ${{ steps.strict.outputs.finding-count }}
+          SCOPED_COUNT: ${{ steps.scoped.outputs.finding-count }}
         run: |
           [[ "$CLEAN_COUNT" == 0 ]]
           [[ "$WARN_COUNT" == 1 ]]
           [[ "$STRICT_OUTCOME" == failure && "$STRICT_COUNT" == 1 ]]
+          [[ "$SCOPED_COUNT" == 0 ]]
