@@ -89,6 +89,7 @@ Each step scans a single Go module using `-include-pkgs=<module-path>` derived f
 ```
 
 - **cgo**: The scan defaults to `CGO_ENABLED=0` so untrusted pull requests cannot invoke the host C compiler (`#cgo` / `#include`). If a trusted workflow requires cgo to typecheck `import "C"` packages, opt in via `env: CGO_ENABLED: "1"` (avoid enabling cgo on untrusted fork PRs).
+- **`GOFLAGS`**: Build flags such as `-tags=...` are forwarded to the scan, while flags that alter module resolution (such as `-modfile`) are rejected. Flags that require cgo (such as `-race`) conflict with the default `CGO_ENABLED=0`; clear `GOFLAGS` for the NilAway step or opt into `CGO_ENABLED: "1"` in a trusted workflow.
 
 ## Caching & Large Codebases
 

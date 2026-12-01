@@ -140,7 +140,7 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(message.count("[Configuration]"), 1)
 
     def test_resolve_tool_ignores_relative_path_and_workspace_binaries(self):
-        safe_bin = self.temp / "safe-bin"
+        safe_bin = self.temp / "safe bin"
         safe_bin.mkdir()
         tool_name = "mytool.exe" if os.name == "nt" else "mytool"
         safe_tool = safe_bin / tool_name
@@ -148,15 +148,99 @@ class ActionTest(unittest.TestCase):
         make_executable(self.workspace / tool_name)
 
         # Workspace entry and relative entries must be ignored in favor of safe_bin.
-        path_entries = [".", "", str(self.workspace), str(safe_bin)]
+        path_entries = [".", "", str(self.workspace), str(self.module), str(safe_bin)]
         env = {**self.env, "PATH": os.pathsep.join(path_entries)}
         resolved = action.resolve_tool("mytool", env, workspace=self.workspace)
-        self.assertEqual(Path(resolved), safe_tool.resolve())
+        self.assertEqual(Path(resolved), safe_tool)
+
+        sanitized = action.sanitize_path(env["PATH"], workspace=self.workspace)
+        self.assertEqual(sanitized, str(safe_bin))
 
         # If a tool exists only inside workspace or via relative PATH, refuse to execute it.
         unsafe_env = {**self.env, "PATH": os.pathsep.join([".", str(self.workspace)])}
         with self.assertRaisesRegex(action.CheckError, "Not found on PATH"):
             action.resolve_tool("mytool", unsafe_env, workspace=self.workspace)
+
+        if os.name == "nt":
+            # Windows quoted PATH entries and empty PATHEXT must still resolve host tools.
+            quoted_env = {**self.env, "PATH": f'.;;"{safe_bin}"', "PATHEXT": ""}
+            self.assertEqual(
+                Path(action.resolve_tool("mytool", quoted_env, workspace=self.workspace)),
+                safe_tool,
+            )
+            self.assertEqual(
+                action.sanitize_path(quoted_env["PATH"], workspace=self.workspace),
+                str(safe_bin),
+            )
+            empty_pathext_env = {**self.env, "PATH": str(safe_bin), "PATHEXT": ";;;"}
+            self.assertEqual(
+                Path(action.resolve_tool("mytool", empty_pathext_env, workspace=self.workspace)),
+                safe_tool,
+            )
+
+    def test_resolve_tool_preserves_shim_argv0_and_blocks_workspace_symlinks(self):
+        shim_bin = self.temp / "shim-bin"
+        shim_bin.mkdir()
+        target_bin = self.temp / "target-bin"
+        target_bin.mkdir()
+        tool_name = "mytool.exe" if os.name == "nt" else "mytool"
+        real_binary = target_bin / ("snap.exe" if os.name == "nt" else "snap")
+        make_executable(real_binary)
+        workspace_binary = self.workspace / tool_name
+        make_executable(workspace_binary)
+
+        shim_path = shim_bin / tool_name
+        if try_symlink(shim_path, real_binary):
+            env = {**self.env, "PATH": str(shim_bin)}
+            resolved = action.resolve_tool("mytool", env, workspace=self.workspace)
+            self.assertEqual(Path(resolved), shim_path)
+            self.assertNotEqual(Path(resolved), real_binary)
+
+            evil_bin = self.temp / "evil-bin"
+            evil_bin.mkdir()
+            try_symlink(evil_bin / tool_name, workspace_binary)
+            evil_env = {**self.env, "PATH": os.pathsep.join([str(evil_bin), str(shim_bin)])}
+            self.assertEqual(
+                Path(action.resolve_tool("mytool", evil_env, workspace=self.workspace)),
+                shim_path,
+            )
+
+            link_dir = self.temp / "workspace-dir-link"
+            if try_symlink(link_dir, self.workspace, target_is_directory=True):
+                self.assertEqual(
+                    action.sanitize_path(
+                        os.pathsep.join([str(link_dir), str(shim_bin)]),
+                        workspace=self.workspace,
+                    ),
+                    str(shim_bin),
+                )
+        else:
+            # Verify shim argv[0] preservation and symlink-into-workspace rejection even on
+            # non-elevated Windows hosts where OS symlink creation is disallowed.
+            make_executable(shim_path)
+            orig_resolve = Path.resolve
+
+            def fake_resolve(path_self, strict=False):
+                if path_self == shim_path:
+                    return real_binary
+                return orig_resolve(path_self, strict=strict)
+
+            with patch.object(Path, "resolve", fake_resolve):
+                resolved = action.resolve_tool(
+                    "mytool", {**self.env, "PATH": str(shim_bin)}, workspace=self.workspace,
+                )
+            self.assertEqual(Path(resolved), shim_path)
+
+            def fake_evil_resolve(path_self, strict=False):
+                if path_self == shim_path:
+                    return workspace_binary
+                return orig_resolve(path_self, strict=strict)
+
+            with patch.object(Path, "resolve", fake_evil_resolve):
+                with self.assertRaisesRegex(action.CheckError, "Not found on PATH"):
+                    action.resolve_tool(
+                        "mytool", {**self.env, "PATH": str(shim_bin)}, workspace=self.workspace,
+                    )
 
     def test_effective_module(self):
         for replacement, message in [
@@ -199,13 +283,15 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(seen_env["GOWORK"], "off")
 
     def test_install_sets_isolated_env_windows_exe_and_caches_binary(self):
-        for host_output, expected_name in [
+        for idx, (host_output, expected_name) in enumerate([
             (b"linux\namd64\ngo1.26.0\n", "nilaway"),
-            (b"windows\namd64\ngo1.26.0\n", "nilaway.exe"),
-        ]:
-            with self.subTest(expected_name=expected_name):
+            (b"windows\r\namd64\r\ngo1.26.0 X:rangefunc\r\n", "nilaway.exe"),
+            (b"linux\namd64\ngo1.26.0 X:boringcrypto\n", "nilaway"),
+            (b"linux\namd64\ndevel go1.27-abc123 Mon Nov 30 12:00:00 2026 +0000\n", "nilaway"),
+        ]):
+            with self.subTest(idx=idx, expected_name=expected_name):
                 calls = []
-                work_dir = self.temp / f"work-{expected_name}"
+                work_dir = self.temp / f"work-{idx}-{expected_name}"
                 work_dir.mkdir()
 
                 def fake_capture(args, *, stage, cwd, env, **kwargs):
@@ -217,7 +303,13 @@ class ActionTest(unittest.TestCase):
                     (bindir / expected_name).write_bytes(b"binary")
                     return b""
 
-                install_env = {**self.env, "CGO_ENABLED": "1", "GOWORK": "auto", "PWD": "/other"}
+                install_env = {
+                    **self.env,
+                    "CGO_ENABLED": "1",
+                    "GOWORK": "auto",
+                    "GOEXPERIMENT": "boringcrypto",
+                    "PWD": "/other",
+                }
                 with patch.object(action, "capture", side_effect=fake_capture):
                     first = action.install("v0.1.0", work_dir, install_env)
                     second = action.install("v0.1.0", work_dir, install_env)
@@ -226,15 +318,19 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(first, second)
                 # Second call reused the RUNNER_TEMP cache without calling go install again.
                 self.assertEqual(len(calls), 3)
+                self.assertEqual(calls[0][1]["GOEXPERIMENT"], "none")
                 self.assertEqual(calls[1][1]["CGO_ENABLED"], "0")
                 self.assertEqual(calls[1][1]["GOWORK"], "off")
                 self.assertEqual(calls[1][1]["GOFLAGS"], " ")
+                self.assertEqual(calls[1][1]["GOEXPERIMENT"], "none")
                 self.assertEqual(calls[1][1]["GO111MODULE"], "on")
                 self.assertEqual(calls[1][1]["PWD"], str(work_dir))
 
-        with patch.object(action, "capture", return_value=b"linux\n"):
-            with self.assertRaisesRegex(action.CheckError, "Could not determine"):
-                action.install("v0.1.0", self.temp, self.env)
+        for bad_output in (b"linux\n", b"linux\namd64\n\n"):
+            with self.subTest(bad_output=bad_output):
+                with patch.object(action, "capture", return_value=bad_output):
+                    with self.assertRaisesRegex(action.CheckError, "Could not determine"):
+                        action.install("v0.1.0", self.temp, self.env)
 
     def test_capture_stderr_tail_survives_emit_and_handles_large_single_line(self):
         def capture(script, **kwargs):
@@ -416,13 +512,16 @@ class ActionTest(unittest.TestCase):
             "Main": True,
             "GoMod": str(self.module / "go.mod"),
         })
+        safe_bin = self.temp / "host-bin"
+        safe_bin.mkdir()
         run_env = {
             **self.env,
-            "NILAWAY_PACKAGES": "./pkg/...\n./cmd/app",
+            "PATH": os.pathsep.join([".", "", str(self.workspace), str(self.module), str(safe_bin)]),
+            "NILAWAY_PACKAGES": "./pkg/...\r\n./cmd/app",
             "NILAWAY_EXCLUDE_PKGS": (
-                "example.com/project/gen\nexample.com/project/mock, example.com/project/v2"
+                "example.com/project/gen\r\nexample.com/project/mock, example.com/project/v2"
             ),
-            "NILAWAY_EXCLUDE_FILE_DOCSTRINGS": "@generated\nCode generated by, Autogenerated by",
+            "NILAWAY_EXCLUDE_FILE_DOCSTRINGS": "@generated\r\nCode generated by, Autogenerated by",
             "NILAWAY_EXCLUDE_TEST_FILES": "true",
             "GOWORK": "auto",
             "CGO_ENABLED": "1",
@@ -447,6 +546,12 @@ class ActionTest(unittest.TestCase):
             contextlib.redirect_stdout(stdout),
         ):
             self.assertEqual(action.run(run_env), 0)
+
+        # Every subprocess (git, go list, go env, go install, nilaway) gets the sanitized PATH.
+        self.assertEqual(len(calls), 5)
+        for args, stage, call_env in calls:
+            with self.subTest(stage=stage, cmd=args[0]):
+                self.assertEqual(call_env["PATH"], str(safe_bin))
 
         scan_args, _, scan_env = calls[4]
         self.assertEqual(scan_args[1:], [
@@ -478,13 +583,22 @@ class ActionTest(unittest.TestCase):
             ("NILAWAY_PACKAGES", "./... -json=false"),
             ("NILAWAY_PACKAGES", "-cpuprofile=out"),
             ("NILAWAY_PACKAGES", "./pkg\x00bad"),
+            ("NILAWAY_PACKAGES", "./pkg\x0b./cmd"),
+            ("NILAWAY_PACKAGES", "./pkg\x0c"),
+            ("NILAWAY_PACKAGES", "./pkg\x1b[31m"),
             ("NILAWAY_EXCLUDE_PKGS", "a,,b"),
             ("NILAWAY_EXCLUDE_PKGS", "a,"),
             ("NILAWAY_EXCLUDE_PKGS", "-bad"),
             ("NILAWAY_EXCLUDE_PKGS", "example.com/a b"),
+            ("NILAWAY_EXCLUDE_PKGS", "example.com/a\x0bexample.com/b"),
+            ("NILAWAY_EXCLUDE_PKGS", "example.com/a\x0c"),
+            ("NILAWAY_EXCLUDE_PKGS", "\x1c"),
             ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "a,,b"),
             ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "@generated,"),
             ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "@gen\x00bad"),
+            ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "@generated\x0b@other"),
+            ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "@generated\x0c"),
+            ("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "\x1d"),
             ("NILAWAY_EXPERIMENTAL_STRUCT_INIT", ""),
             ("NILAWAY_EXPERIMENTAL_STRUCT_INIT_V2", "true -json=false"),
             ("NILAWAY_EXPERIMENTAL_ANONYMOUS_FUNCTION", "yes"),
@@ -746,20 +860,58 @@ class ActionTest(unittest.TestCase):
         root_summary = summary_path.read_text(encoding="utf-8")
         self.assertTrue(root_summary.startswith("## NilAway findings\n"))
 
-        # Summary write OSError must NOT drop GITHUB_OUTPUT or finding annotations.
-        out = Path(self.env["GITHUB_OUTPUT"])
-        out.unlink(missing_ok=True)
+        # Summary write OSError must NOT drop GITHUB_OUTPUT or finding annotations,
+        # and in report-only mode its warning shares the MAX_ANNOTATIONS warning budget.
+        many_findings = [(f"main.go:{i + 1}:1", f"nil flow {i}") for i in range(12)]
         bad_summary_env = {**self.env, "GITHUB_STEP_SUMMARY": str(self.temp)}  # directory, not file
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            status = action.report(
-                [("main.go:1:1", "nil flow")],
-                strict=True, module=self.module, workspace=self.workspace, env=bad_summary_env,
+        for strict, experimental, limit, expected_findings in [
+            (True, (), action.MAX_ANNOTATIONS, 10),
+            (False, (), action.MAX_ANNOTATIONS, 9),
+            (False, ("experimental-struct-init",), action.MAX_ANNOTATIONS - 1, 8),
+        ]:
+            with self.subTest(strict=strict, experimental=experimental):
+                out = Path(self.env["GITHUB_OUTPUT"])
+                out.unlink(missing_ok=True)
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    status = action.report(
+                        many_findings,
+                        strict=strict,
+                        module=self.module,
+                        workspace=self.workspace,
+                        env=bad_summary_env,
+                        annotation_limit=limit,
+                        experimental=experimental,
+                    )
+                self.assertEqual(status, int(strict))
+                self.assertEqual(out.read_text(encoding="utf-8"), "finding-count=12\n")
+                log = stdout.getvalue()
+                self.assertIn("::warning title=NilAway summary failed::", log)
+                severity = "error" if strict else "warning"
+                self.assertEqual(log.count(f"::{severity} title=NilAway,file="), expected_findings)
+                if not strict:
+                    self.assertEqual(log.count("::warning "), action.MAX_ANNOTATIONS)
+
+    def test_report_caches_filename_resolution_across_summary_and_annotations(self):
+        findings = [(f"main.go:{i + 1}:1", f"nil flow {i}") for i in range(15)]
+        orig_resolve = Path.resolve
+        resolve_calls = 0
+
+        def counting_resolve(path_self, strict=False):
+            nonlocal resolve_calls
+            if strict and path_self == self.module / "main.go":
+                resolve_calls += 1
+            return orig_resolve(path_self, strict=strict)
+
+        with (
+            patch.object(Path, "resolve", counting_resolve),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            action.report(
+                findings,
+                strict=False, module=self.module, workspace=self.workspace, env=self.env,
             )
-        self.assertEqual(status, 1)
-        self.assertEqual(out.read_text(encoding="utf-8"), "finding-count=1\n")
-        self.assertIn("::warning title=NilAway summary failed::", stdout.getvalue())
-        self.assertIn("::error title=NilAway,file=", stdout.getvalue())
+        self.assertEqual(resolve_calls, 1)
 
     def test_escaped_message_bound_holds_with_many_newlines(self):
         stdout = io.StringIO()
