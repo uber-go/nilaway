@@ -1,0 +1,61 @@
+name: Expected Failures
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare reproducers
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
+    concurrency:
+      group: expected-failures-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Fetch the event's synthetic merge and its two parents, not the moving main tip.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.x
+          cache: false
+
+      - name: Compare using the base harness
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          GOTOOLCHAIN: local
+          GOWORK: off
+        run: |
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '**No comparison:** the PR snapshot is missing a full base, head, or merge SHA.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! git switch --detach "$BASE_SHA"; then
+            echo '**No comparison:** the base snapshot is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ ! -f tools/cmd/expected-failures/main.go || ! -f tools/internal/expectedfailures/probe/main.go ]]; then
+            echo '**No comparison:** the base snapshot does not contain the harness.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cd tools
+          if ! go run -mod=readonly ./cmd/expected-failures \
+            -pr -base "$BASE_SHA" -candidate "$MERGE_SHA" -head "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"; then
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo '**No comparison:** the base harness could not run.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi

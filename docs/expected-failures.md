@@ -22,3 +22,11 @@ Use `testdata/expectedfailures/src/go.uber.org/xfail/issue<N>/case.go`, with `pa
 An unmarked or duplicate finding prevents a verdict for that reproducer; other valid results are still reported. Analysis runs with `-group-error-messages=false`, so multiple nil flows reported on the same line count as a duplicate finding; split distinct operations across lines when needed. Failed or incomplete analysis does not count as zero findings. The count in the report is the number of sites with **expected** behavior, not the number of findings.
 
 An established fixture comes from the base revision and is run unchanged on both revisions, even when the candidate edits or deletes it. The report calls out that edit or removal. In-place edits are not supported: the frozen comparison still appears, but the check fails because it did not validate the replacement. A new fixture is run on both sides and is eligible only if both reproduce its documented known failure. If the candidate already makes a new case pass, use an ordinary regression test instead.
+
+## Read the PR check
+
+Open the **Expected Failures** Actions run and read its job summary. It compares the PR's proposed merge with that merge's exact `main` parent, using the parent commit's harness and the same frozen fixtures on both sides. This is the event's snapshot; it does not follow a moving `main`. The run needs an available merge result and is subject to normal fork-workflow approval.
+
+The check is advisory and does not post comments or update issues. Known failures and improvements are normal results. Regressions, invalid enrollments, and errors make the check fail; an incomplete analysis never counts as a fix. A tracked reproduction passing is evidence about that small case only, not a substitute for existing CI or review.
+
+When proposing a fixture, verify the issue is still open with `gh issue view <number> --repo uber-go/nilaway` and reproduce the known failure locally. When a tracked repro passes, add an ordinary analyzer regression test and remove the expected-failure fixture in the same PR or a follow-up. The old frozen fixture still runs when evaluating its removal. Treat a removal without a passing result as an explicit maintainer review decision.
