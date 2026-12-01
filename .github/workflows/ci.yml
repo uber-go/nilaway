@@ -82,14 +82,21 @@ jobs:
 
       # Omit -race on macOS and Windows: Linux already runs -race on every Go version,
       # while -race hits TSan commit-limit OOM on Windows and exceeds the 20m timeout on macOS.
+      # Also serialize subtests (-parallel=1) and cap the Go runtime memory target (GOMEMLIMIT):
+      # -p=1 only serializes packages, whereas nilaway_test.go runs many parallel analysistest
+      # subtests that otherwise exhaust Windows' strict virtual commit limit (VirtualAlloc errno=1455).
       - name: Test root module
         if: matrix.os != 'ubuntu-latest'
-        run: go test -timeout=20m -p=1 ./...
+        run: go test -timeout=20m -p=1 -parallel=1 ./...
+        env:
+          GOMEMLIMIT: 8GiB
 
       - name: Test tools module
         if: matrix.os != 'ubuntu-latest'
         working-directory: tools
-        run: go test -timeout=20m -p=1 ./...
+        run: go test -timeout=20m -p=1 -parallel=1 ./...
+        env:
+          GOMEMLIMIT: 8GiB
 
   integration-test:
     name: Integration Test
