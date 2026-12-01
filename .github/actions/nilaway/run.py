@@ -39,6 +39,7 @@ EXPERIMENTAL_INPUTS = (
     "experimental-struct-init-v2",
 )
 REQUIRED_ENV_VARS = ("GITHUB_WORKSPACE", "RUNNER_TEMP", "GITHUB_OUTPUT")
+DEFAULT_PATHEXT = ".EXE;.CMD;.BAT;.COM"
 MAX_JSON_BYTES = 32 * 1024 * 1024
 MAX_STDERR_TAIL_BYTES = 64 * 1024
 MAX_MESSAGE_BYTES = 2048
@@ -71,12 +72,16 @@ def boolean_input(env, name, *, default="false"):
 
 def packages_input(env):
     raw = env.get("NILAWAY_PACKAGES", "./...")
+    if any(ord(c) < 32 and c not in ("\t", "\n", "\r") for c in raw):
+        raise CheckError(
+            "[Configuration] packages entries must not contain control characters"
+        )
     patterns = raw.split()
     if not patterns:
         raise CheckError("[Configuration] packages must specify at least one Go package pattern")
 
     for pattern in patterns:
-        if pattern.startswith("-") or "\x00" in pattern:
+        if pattern.startswith("-") or any(ord(c) < 32 for c in pattern):
             raise CheckError(
                 "[Configuration] packages entries must be Go package patterns, not flags"
             )
@@ -85,17 +90,17 @@ def packages_input(env):
 
 
 def exclude_pkgs_input(env):
-    raw = env.get("NILAWAY_EXCLUDE_PKGS", "").strip()
-    if not raw:
+    raw = env.get("NILAWAY_EXCLUDE_PKGS", "")
+    if not raw.strip(" \t\r\n"):
         return ""
 
     items = []
-    for line in raw.splitlines():
-        line = line.strip()
+    for raw_line in raw.split("\n"):
+        line = raw_line.removesuffix("\r").strip(" \t")
         if not line:
             continue
         for part in line.split(","):
-            item = part.strip()
+            item = part.strip(" \t")
             if not item or item.startswith("-") or any(c.isspace() or ord(c) < 32 for c in item):
                 raise CheckError(
                     "[Configuration] exclude-pkgs must be a comma- or newline-separated "
@@ -107,17 +112,17 @@ def exclude_pkgs_input(env):
 
 
 def exclude_file_docstrings_input(env):
-    raw = env.get("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "").strip()
-    if not raw:
+    raw = env.get("NILAWAY_EXCLUDE_FILE_DOCSTRINGS", "")
+    if not raw.strip(" \t\r\n"):
         return ""
 
     items = []
-    for line in raw.splitlines():
-        line = line.strip()
+    for raw_line in raw.split("\n"):
+        line = raw_line.removesuffix("\r").strip(" \t")
         if not line:
             continue
         for part in line.split(","):
-            item = part.strip()
+            item = part.strip(" \t")
             if not item or any(ord(c) < 32 for c in item):
                 raise CheckError(
                     "[Configuration] exclude-file-docstrings must be a comma- or "
@@ -212,23 +217,48 @@ def stderr_detail(err, *, limit=MAX_MESSAGE_BYTES):
     return tail_utf8(detail, limit, escaped=True)
 
 
+def path_directories(path_value, *, workspace=None):
+    """Return absolute PATH directories outside workspace."""
+    canonical_workspace = workspace.resolve() if workspace is not None else None
+    directories = []
+    for raw_entry in path_value.split(os.pathsep):
+        entry = raw_entry.strip().strip('"') if os.name == "nt" else raw_entry
+        if not entry or not entry.strip():
+            continue
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        if canonical_workspace is not None:
+            try:
+                resolved_dir = directory.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if resolved_dir.is_relative_to(canonical_workspace):
+                continue
+        directories.append(directory)
+    return directories
+
+
+def sanitize_path(path_value, *, workspace=None):
+    """Drop empty, relative, and workspace-contained entries from PATH."""
+    return os.pathsep.join(str(d) for d in path_directories(path_value, workspace=workspace))
+
+
 def resolve_tool(name, env, *, workspace=None, stage="Configuration"):
     """Resolve a host tool strictly from absolute PATH directories outside workspace."""
+    canonical_workspace = workspace.resolve() if workspace is not None else None
     path_value = env.get("PATH", "")
     if os.name == "nt":
-        pathext = [ext for ext in env.get("PATHEXT", ".EXE;.CMD;.BAT;.COM").split(";") if ext]
+        pathext = [ext.strip() for ext in env.get("PATHEXT", "").split(";") if ext.strip()]
+        if not pathext:
+            pathext = DEFAULT_PATHEXT.split(";")
         candidates = [f"{name}{ext}" for ext in pathext]
         if Path(name).suffix:
             candidates.insert(0, name)
     else:
         candidates = [name]
 
-    for entry in path_value.split(os.pathsep):
-        if not entry.strip():
-            continue
-        directory = Path(entry)
-        if not directory.is_absolute():
-            continue
+    for directory in path_directories(path_value, workspace=canonical_workspace):
         for candidate_name in candidates:
             candidate = directory / candidate_name
             try:
@@ -237,11 +267,15 @@ def resolve_tool(name, env, *, workspace=None, stage="Configuration"):
                 if os.name != "nt" and not os.access(candidate, os.X_OK):
                     continue
                 resolved = candidate.resolve(strict=True)
+                parent_resolved = candidate.parent.resolve(strict=True)
             except (OSError, RuntimeError):
                 continue
-            if workspace is not None and resolved.is_relative_to(workspace):
+            if canonical_workspace is not None and (
+                resolved.is_relative_to(canonical_workspace)
+                or parent_resolved.is_relative_to(canonical_workspace)
+            ):
                 continue
-            return str(resolved)
+            return str(candidate)
 
     raise CheckError(f"[{stage}] Could not start {name}\nNot found on PATH")
 
@@ -369,18 +403,20 @@ def install(version, directory, env, *, workspace=None):
         **env,
         "GO111MODULE": "on",
         "GOFLAGS": " ",
+        "GOEXPERIMENT": "none",
         "GOWORK": "off",
         "CGO_ENABLED": "0",
         "PWD": str(directory),
     }
-    host = capture(
+    raw_host = capture(
         ["go", "env", "GOHOSTOS", "GOHOSTARCH", "GOVERSION"],
         stage="Install", cwd=directory, env=base_env, workspace=workspace,
-    ).split()
-    if len(host) != 3:
+    )
+    host = [os.fsdecode(line).strip() for line in raw_host.splitlines()]
+    if len(host) != 3 or not all(host):
         raise CheckError("[Install] Could not determine the runner's Go toolchain and host")
 
-    os_name, arch, go_version = map(os.fsdecode, host)
+    os_name, arch, go_version = host
     binary_name = "nilaway.exe" if os_name == "windows" else "nilaway"
     cache_key = hashlib.sha256(
         f"{version}\0{os_name}\0{arch}\0{go_version}".encode("utf-8")
@@ -475,26 +511,40 @@ def findings_from(data):
     return sorted(findings, key=finding_sort_key)
 
 
-def annotation_position(position, module, workspace):
+def resolve_workspace_file(filename, module, workspace, *, cache=None):
+    if cache is not None and filename in cache:
+        return cache[filename]
+
+    resolved_rel = None
+    try:
+        path = (module / filename).resolve(strict=True)
+        if path.is_relative_to(workspace) and path.is_file():
+            resolved_rel = path.relative_to(workspace).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        # Report findings without a file if the location cannot be resolved.
+        pass
+
+    if cache is not None:
+        cache[filename] = resolved_rel
+    return resolved_rel
+
+
+def annotation_position(position, module, workspace, *, cache=None):
     parsed = parse_position(position)
     if parsed:
         filename, line, column = parsed
-        try:
-            path = (module / filename).resolve(strict=True)
-            if path.is_relative_to(workspace) and path.is_file():
-                attrs = {"file": path.relative_to(workspace).as_posix(), "line": str(line)}
-                if column is not None:
-                    attrs["col"] = str(column)
-                return attrs
-        except (OSError, ValueError, RuntimeError):
-            # Report findings without a file if the location cannot be resolved.
-            pass
+        rel = resolve_workspace_file(filename, module, workspace, cache=cache)
+        if rel is not None:
+            attrs = {"file": rel, "line": str(line)}
+            if column is not None:
+                attrs["col"] = str(column)
+            return attrs
 
     return {}
 
 
-def display_position(position, module, workspace):
-    attrs = annotation_position(position, module, workspace)
+def display_position(position, module, workspace, *, cache=None):
+    attrs = annotation_position(position, module, workspace, cache=cache)
     if attrs:
         if "col" in attrs:
             return f"{attrs['file']}:{attrs['line']}:{attrs['col']}"
@@ -513,7 +563,7 @@ def omission_notice(omitted, *, included):
     return f"... ({omitted} {noun} omitted to stay within the GitHub step summary size limit)"
 
 
-def format_summary_details(findings, *, module, workspace, budget):
+def format_summary_details(findings, *, module, workspace, budget, cache=None):
     count = len(findings)
     details_open = f"\n<details>\n<summary>All findings ({count})</summary>\n\n<pre><code>"
     details_close = "</code></pre>\n\n</details>\n"
@@ -522,10 +572,14 @@ def format_summary_details(findings, *, module, workspace, budget):
     if body_budget <= 0:
         return ""
 
+    if cache is None:
+        cache = {}
+
     entries = []
     used = 0
     for index, (position, message) in enumerate(findings):
-        formatted = sanitize_utf8(f"{display_position(position, module, workspace)}: {message}")
+        pos = display_position(position, module, workspace, cache=cache)
+        formatted = sanitize_utf8(f"{pos}: {message}")
         escaped = html.escape(formatted)
         separator = "\n\n" if entries else ""
         entry_text = separator + escaped
@@ -562,7 +616,7 @@ def summary_lead(summary_path, existing_size):
         return "\n\n"
 
 
-def write_summary(findings, *, module, workspace, env, annotation_limit):
+def write_summary(findings, *, module, workspace, env, annotation_limit, cache=None):
     summary_env = env.get("GITHUB_STEP_SUMMARY", "").strip()
     if not summary_env:
         return
@@ -598,7 +652,11 @@ def write_summary(findings, *, module, workspace, env, annotation_limit):
     chunk = header
     if count > 0:
         chunk += format_summary_details(
-            findings, module=module, workspace=workspace, budget=budget - header_bytes,
+            findings,
+            module=module,
+            workspace=workspace,
+            budget=budget - header_bytes,
+            cache=cache,
         )
 
     with open(summary_path, "a", encoding="utf-8", errors="replace", newline="\n") as summary:
@@ -619,6 +677,7 @@ def report(
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as output:
         print(f"finding-count={count}", file=output)
 
+    path_cache = {}
     try:
         write_summary(
             findings,
@@ -626,9 +685,12 @@ def report(
             workspace=workspace,
             env=env,
             annotation_limit=annotation_limit,
+            cache=path_cache,
         )
     except OSError as exc:
         emit("warning", "NilAway summary failed", f"Could not write job summary: {exc}")
+        if not strict:
+            annotation_limit = max(0, annotation_limit - 1)
 
     if experimental:
         emit(
@@ -639,7 +701,7 @@ def report(
     for position, message in findings[:annotation_limit]:
         emit(
             "error" if strict else "warning", "NilAway", message,
-            **annotation_position(position, module, workspace),
+            **annotation_position(position, module, workspace, cache=path_cache),
         )
 
     return int(strict and count > 0)
@@ -671,11 +733,12 @@ def run(env):
             raise CheckError("[Configuration] nilaway-version must be an exact Go module version")
 
         workspace = Path(env["GITHUB_WORKSPACE"]).resolve(strict=True)
-        module = module_root(workspace, env.get("NILAWAY_WORKING_DIRECTORY", "."), env)
+        safe_env = {**env, "PATH": sanitize_path(env.get("PATH", ""), workspace=workspace)}
+        module = module_root(workspace, env.get("NILAWAY_WORKING_DIRECTORY", "."), safe_env)
         # Load the module without go.work or cgo (unless explicitly opted in via env) and without
         # an external package driver; pin PWD to the canonical module path for symlinked workspaces.
         go_env = {
-            **env,
+            **safe_env,
             "PWD": str(module),
             "GO111MODULE": "on",
             "GOWORK": env.get("GOWORK", "").strip() or "off",

@@ -209,7 +209,10 @@ class HeadIntegrationTest(unittest.TestCase):
     def setUpClass(cls):
         tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(tmpdir.cleanup)
-        base_env = {**os.environ, "CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": " "}
+        base_env = {
+            **os.environ, "CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": " ",
+            "GOEXPERIMENT": "none",
+        }
         host = subprocess.run(
             ["go", "env", "GOHOSTOS", "GOHOSTARCH"],
             cwd=WORKSPACE, env=base_env, capture_output=True, text=True, check=True,
