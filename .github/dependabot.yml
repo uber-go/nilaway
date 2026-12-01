@@ -1,24 +1,10 @@
+# Go module updates are intentionally managed via `make upgrade-deps` rather than
+# Dependabot: tools/go.mod replaces go.uber.org/nilaway => .., so independent
+# root-module bumps drift tools/go.mod out of sync and fail `make tidy-lint`.
 version: 2
 updates:
-  - package-ecosystem: gomod
-    directories:
-      - "/"
-      - "/tools"
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    groups:
-      # Batch routine updates while leaving major upgrades for separate review.
-      go-minor-and-patch:
-        patterns: ["*"]
-        update-types: [minor, patch]
-
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
-    groups:
-      actions-minor-and-patch:
-        patterns: ["*"]
-        update-types: [minor, patch]
