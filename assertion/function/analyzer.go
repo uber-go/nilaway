@@ -321,10 +321,16 @@ func duplicateFullTriggersFromContractedFunctionsToCallers(
 		}
 		calls := callsByCtrtFunc[ctrtFunc]
 		for _, trigger := range r.triggers {
-			// If the full trigger has a FuncParam producer or a UseAsReturn consumer, then create
-			// a duplicated (possibly controlled) full trigger from it and add the created full
+			// If the full trigger has a FuncParam producer (or a MethodRecv producer, for a method
+			// whose contract is about its receiver) or a UseAsReturn consumer, then create a
+			// duplicated (possibly controlled) full trigger from it and add the created full
 			// trigger to every caller.
-			_, isParamProducer := trigger.Producer.Annotation.(*annotation.FuncParam)
+			var isParamProducer bool
+			if ctrtFunc.Signature().Params().Len() == 0 {
+				_, isParamProducer = trigger.Producer.Annotation.(*annotation.MethodRecv)
+			} else {
+				_, isParamProducer = trigger.Producer.Annotation.(*annotation.FuncParam)
+			}
 			_, isReturnConsumer := trigger.Consumer.Annotation.(*annotation.UseAsReturn)
 			if !isParamProducer && !isReturnConsumer {
 				// No need to duplicate the full trigger
@@ -367,7 +373,14 @@ func duplicateFullTrigger(
 	isReturnConsumer bool,
 ) annotation.FullTrigger {
 	// TODO: what if we have more than one parameter, planned in future revisions
-	argExpr := callExpr.Args[0]
+	// For a method whose contract is about its receiver, the receiver is the contract input.
+	var argExpr ast.Expr
+	recvExpr, isRecvContract := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, callee)
+	if isRecvContract {
+		argExpr = recvExpr
+	} else {
+		argExpr = callExpr.Args[0]
+	}
 	argLoc := pass.PosToLocation(argExpr.Pos())
 
 	// Create the duplicated full trigger
@@ -386,14 +399,21 @@ func duplicateFullTrigger(
 		Controller: nil,
 	}
 	if isParamProducer {
-		dupTrigger.Producer = annotation.DuplicateParamProducer(trigger.Producer, argLoc)
+		if isRecvContract {
+			dupTrigger.Producer = annotation.DuplicateRecvProducer(trigger.Producer, argLoc)
+		} else {
+			dupTrigger.Producer = annotation.DuplicateParamProducer(trigger.Producer, argLoc)
+		}
 	}
 	if isReturnConsumer {
 		retLoc := pass.PosToLocation(callExpr.Pos())
 		dupTrigger.Consumer = annotation.DuplicateReturnConsumer(trigger.Consumer, retLoc)
 		// Set up the site that controls the controlled full trigger to be created
-		c := annotation.NewCallSiteParamKey(callee, 0, argLoc)
-		dupTrigger.Controller = c
+		if isRecvContract {
+			dupTrigger.Controller = &annotation.CallSiteRecvAnnotationKey{FuncDecl: callee, Location: argLoc}
+		} else {
+			dupTrigger.Controller = annotation.NewCallSiteParamKey(callee, 0, argLoc)
+		}
 	}
 
 	return dupTrigger
@@ -430,6 +450,14 @@ func findCallsToContractedFunctions(
 		//  triggers.
 		if !hasOnlyNonNilToNonNilContract(functionContracts, funcObj) {
 			return true
+		}
+		// A function without declared parameters can only have a contract about its receiver,
+		// which applies only if the receiver is a single expression at this call site (see
+		// assertiontree.ContractRecvExpr).
+		if funcObj.Signature().Params().Len() == 0 {
+			if _, ok := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, funcObj); !ok {
+				return true
+			}
 		}
 		calls[funcObj] = append(calls[funcObj], callExpr)
 		return true

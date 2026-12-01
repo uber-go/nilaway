@@ -53,8 +53,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 		return ctrs
 	}
 
-	// Skip the receiver, if present, to select the first declared parameter.
-	param := fn.Params[len(fn.Params)-fn.Signature.Params().Len()]
+	param := contractParam(fn)
 
 	// Add the entry block to the queue.
 	// TODO: visit fn.Recover.
@@ -234,13 +233,7 @@ func deriveContracts(
 ) Contracts {
 	// TODO: verify other or multiple param/return contracts in the future; for now we consider
 	//  contract(nonnil->nonnil) only.
-	//
-	// For methods, fn.Params[0] is the receiver, while the contract (and its application at call
-	// sites, which uses the declared argument and parameter annotation sites) is about the
-	// declared parameter, so we skip the receiver here. Otherwise, fluent methods that return
-	// their receiver (e.g., `func (z *Int) Neg(x *Int) *Int { ...; return z }`) would incorrectly
-	// match the `param == ret` rule below via the receiver and be given a contract about `x`.
-	param := fn.Params[len(fn.Params)-fn.Signature.Params().Len()]
+	param := contractParam(fn)
 	nonnilOrUnknownParamChoices := 0
 	nilParamChoices := 0
 	nonnilRetChoices := 0
@@ -313,6 +306,24 @@ func deriveContracts(
 	return Contracts{
 		{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 	}
+}
+
+// contractParam returns the SSA parameter that the single input of a contract refers to: the
+// declared parameter if there is one, otherwise the receiver of a method without declared
+// parameters (e.g., `func (m *T) Get() *T`).
+//
+// For methods with a declared parameter, fn.Params[0] is the receiver, while the contract (and its
+// application at call sites, which uses the declared argument and parameter annotation sites) is
+// about the declared parameter, so we skip the receiver there. Otherwise, fluent methods that
+// return their receiver (e.g., `func (z *Int) Neg(x *Int) *Int { ...; return z }`) would
+// incorrectly match the `param == ret` rule via the receiver and be given a contract about `x`.
+func contractParam(fn *ssa.Function) *ssa.Parameter {
+	if fn.Signature.Params().Len() == 0 {
+		// Only a method can reach here (see collectFunctionContracts), so fn.Params[0] is the
+		// receiver.
+		return fn.Params[0]
+	}
+	return fn.Params[len(fn.Params)-fn.Signature.Params().Len()]
 }
 
 // blockHasContractCounterexample reports whether a return block contains a state

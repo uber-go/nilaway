@@ -1,0 +1,91 @@
+//  Copyright (c) 2026 Uber Technologies, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// This file tests contract(nonnil->nonnil) inferred for methods over their pointer receiver.
+// See https://github.com/uber-go/nilaway/issues/284.
+
+package functioncontracts
+
+type myInt int
+
+func (m *myInt) foo() *myInt {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
+// An addressable value calling a pointer method is implicitly `(&m).foo()`, so the receiver is
+// nonnil and so is the result.
+func testRecvImplicitAddr(m myInt) {
+	v := m.foo()
+	_ = *v
+}
+
+func testRecvExplicitAddr(m myInt) {
+	v := (&m).foo()
+	_ = *v
+}
+
+func testRecvNonnilPtr() {
+	p := new(myInt)
+	v := p.foo()
+	_ = *v
+}
+
+func testRecvNilPtr() {
+	var p *myInt
+	v := p.foo()
+	_ = *v // want "result 0 of `foo\\(\\)`.* dereferenced"
+}
+
+func testRecvGuarded(p *myInt) {
+	if p.foo() != nil {
+		_ = *p.foo()
+	}
+}
+
+func testRecvMethodExpr(m myInt) {
+	v := (*myInt).foo(&m)
+	_ = *v
+}
+
+func testRecvMethodExprNil() {
+	v := (*myInt).foo(nil)
+	_ = *v // want "result 0 of `foo\\(\\)`.* dereferenced"
+}
+
+// A nil receiver must still flow into the method body.
+func (m *myInt) bar() *myInt {
+	_ = *m // want "read by method receiver `m` dereferenced"
+	return m
+}
+
+func testRecvNilIntoMethod() {
+	var p *myInt
+	v := p.bar()
+	_ = *v // want "result 0 of `bar\\(\\)`.* dereferenced"
+}
+
+// For a promoted method, the receiver is the embedded field rather than `w`, so the contract is not
+// applied at the call site.
+type wrapper struct {
+	*myInt
+}
+
+func testRecvPromoted() {
+	w := wrapper{}
+	v := w.foo()
+	_ = *v // want "result 0 of `foo\\(\\)`.* dereferenced"
+}

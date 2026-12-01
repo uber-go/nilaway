@@ -345,6 +345,22 @@ func (s *SI2) cloneLike(x *SI2) *SI2 {
 	return new(SI2)
 }
 
+// contract(nonnil -> nonnil) holds for the receiver of a method without declared parameters.
+func (s *SI2) recvOrNil() *SI2 {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// contract(nonnil -> nonnil) does not hold: a nonnil receiver can still return nil.
+func (s *SI2) recvAlwaysNil() *SI2 {
+	if s == nil {
+		return new(SI2)
+	}
+	return nil
+}
+
 var repeat bool
 
 // propagateNewState always returns x, so it must retain the nonnil -> nonnil

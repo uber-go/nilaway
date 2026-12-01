@@ -33,8 +33,9 @@ type FullTrigger struct {
 	// If the controller site is assigned to nilable, then this full trigger is activated;
 	// otherwise the full trigger is deactivated in the inference engine.
 	// If this field is nil, it means the trigger is not a controlled trigger and the trigger will
-	// be activated all the time.
-	Controller *CallSiteParamAnnotationKey
+	// be activated all the time. It is a CallSiteParamAnnotationKey, or a CallSiteRecvAnnotationKey
+	// for a method whose contract is about its receiver.
+	Controller Key
 }
 
 // Controlled returns true if this full trigger is controlled by a controller site; otherwise

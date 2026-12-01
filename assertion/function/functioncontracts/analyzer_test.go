@@ -99,9 +99,13 @@ func TestInfer(t *testing.T) {
 
 	require.NotNil(t, funcContractsMap)
 
+	// Only compare the contracts of the functions in this package, since the map also contains
+	// the contracts imported from upstream (e.g., standard library) packages.
 	actual := make(Map)
 	for funcObj, contracts := range funcContractsMap {
-		actual[funcObj] = contracts
+		if funcObj.Pkg() == pass.Pkg {
+			actual[funcObj] = contracts
+		}
 	}
 
 	expected := Map{
@@ -127,6 +131,9 @@ func TestInfer(t *testing.T) {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
 		getFuncObj(pass, "SI2.cloneLike"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
+		getFuncObj(pass, "SI2.recvOrNil"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
 		// other functions should not exist in the map as the contract nonnil->nonnil does not hold

@@ -389,9 +389,9 @@ func (e *Engine) buildPkgInferenceMap(
 		if !trigger.Controlled() {
 			continue
 		}
-		// controller is an CallSiteParamAnnotationKey, which must be enclosed in a ArgPass
-		// consumer, which Kind() method returns Conditional which is not deep. Thus, we pass false
-		// here.
+		// controller is a CallSiteParamAnnotationKey (or CallSiteRecvAnnotationKey), which must be
+		// enclosed in an ArgPass (or RecvPass) consumer, which Kind() method returns Conditional
+		// which is not deep. Thus, we pass false here.
 		site := e.primitive.site(trigger.Controller, false)
 		ts, ok := controlledTgsBySite[site]
 		if !ok {

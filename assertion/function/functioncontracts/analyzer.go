@@ -168,11 +168,10 @@ func collectFunctionContracts(pass *analysishelper.EnhancedPass) (Map, error) {
 
 			// If we reach here, it means that there are no handwritten contracts for this
 			// function. We need to infer contracts for this function.
-			if funcDecl.Type.Params.NumFields() != 1 ||
+			if !hasSingleContractInput(funcObj.Signature()) ||
 				funcDecl.Type.Results.NumFields() != 1 ||
-				typeshelper.TypeBarsNilness(funcObj.Type().(*types.Signature).Params().At(0).Type()) ||
-				typeshelper.TypeBarsNilness(funcObj.Type().(*types.Signature).Results().At(0).Type()) ||
-				funcObj.Type().(*types.Signature).Variadic() {
+				typeshelper.TypeBarsNilness(funcObj.Signature().Results().At(0).Type()) ||
+				funcObj.Signature().Variadic() {
 				// We definitely want to ignore any function without any parameters or return
 				// values since they cannot have any contracts.
 
@@ -234,4 +233,18 @@ func collectFunctionContracts(pass *analysishelper.EnhancedPass) (Map, error) {
 	}
 
 	return m, err
+}
+
+// hasSingleContractInput returns whether the function has exactly one input that a
+// contract(nonnil->nonnil) can be inferred about, and that input can be nil: either its single
+// declared parameter, or, for a method without declared parameters, its receiver (see
+// contractParam).
+func hasSingleContractInput(sig *types.Signature) bool {
+	switch sig.Params().Len() {
+	case 1:
+		return !typeshelper.TypeBarsNilness(sig.Params().At(0).Type())
+	case 0:
+		return sig.Recv() != nil && !typeshelper.TypeBarsNilness(sig.Recv().Type())
+	}
+	return false
 }
