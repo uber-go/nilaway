@@ -105,7 +105,7 @@ jobs:
             }
 
             const snapshot = report.match(/^PR snapshot: base `([0-9a-f]{40})`, head `([0-9a-f]{40})`, merge `([0-9a-f]{40})`\.$/m);
-            if (snapshot && (snapshot[1] !== pr.base.sha || snapshot[2] !== pr.head.sha)) return;
+            if (snapshot && snapshot[2] !== pr.head.sha) return;
 
             const header = '| Issue | Fixture | Expected sites: base → candidate | Verdict | Gained lines | Lost lines |';
             const lines = report.trimEnd().split('\n');
