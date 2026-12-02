@@ -115,25 +115,34 @@ jobs:
               // links, mentions, or analyzer output from the artifact is posted.
               const rows = lines.slice(start + 2).join('\n').split('\n\n')[0].split('\n');
               const verdict = /^(Valid known failure|Invalid enrollment(; use an ordinary regression test)?|Mixed \(includes regression\)|Regression|Tracked reproduction now passes|Partial improvement|Stale \(already passing on base\)|Unchanged partial|Unchanged known failure|No verdict \((base|candidate): unexpected or duplicate finding on line -?\d+(; candidate: unexpected or duplicate finding on line -?\d+)?\))$/;
-              const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (?:\d+\/\d+ → \d+\/\d+|—) \| ([^|]+) \| (\d+(?:, \d+)*)? \| (\d+(?:, \d+)*)? \|$/;
-              if (rows.length <= 200 && rows.every(line => {
-                const match = line.match(row);
-                return match && verdict.test(match[3]);
-              })) {
-                const unchanged = rows.every(line => {
-                  const [, , change, status, gained, lost] = line.match(row);
-                  return !change && !gained && !lost && /^(Unchanged|Stale)/.test(status);
+              const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (\d+\/\d+ → \d+\/\d+|—) \| ([^|]+) \| (\d+(?:, \d+)*)? \| (\d+(?:, \d+)*)? \|$/;
+              const matches = rows.map(line => line.match(row));
+              if (rows.length <= 200 && matches.every(match => match && verdict.test(match[4]))) {
+                const notable = matches.filter(([, , fixture, , status, gained, lost]) =>
+                  fixture || gained || lost || !/^(Unchanged|Stale)/.test(status)
+                );
+                const errors = notable.filter(([, , , , status]) => status.startsWith('No verdict')).length;
+                const unchanged = rows.length - notable.length;
+                const count = `${rows.length} tracked reproducer${rows.length === 1 ? '' : 's'}`;
+                summary = notable.length
+                  ? `${count}: ${notable.length - errors} changed, ${unchanged} unchanged${errors ? `, ${errors} without a verdict` : ''}.`
+                  : `No changes across ${count}.`;
+
+                const shown = notable.slice(0, 10).map(([, issue, fixture, sites, status]) => {
+                  const details = [sites === '—' ? '' : sites, fixture ? `${fixture.toLowerCase()} fixture` : ''].filter(Boolean);
+                  return `- [#${issue}](https://github.com/uber-go/nilaway/issues/${issue}): ${status}${details.length ? ` (${details.join('; ')})` : ''}`;
                 });
-                summary = unchanged ? 'No changes in tracked reproducer results.' : 'Tracked reproducer changes or errors are shown below.';
-                summary += `\n\nBase \`${snapshot[1].slice(0, 12)}\` → merge \`${snapshot[3].slice(0, 12)}\` (PR head \`${snapshot[2].slice(0, 12)}\`).\n\n${[header, lines[start + 1], ...rows].join('\n')}`;
+                if (shown.length) summary += `\n\n${shown.join('\n')}`;
+                if (notable.length > shown.length) {
+                  summary += `\n\n${notable.length - shown.length} more in the full report.`;
+                }
               }
             } else if (snapshot && lines.includes('No tracked reproducers; no comparison.')) {
               summary = 'No tracked reproducers; no comparison.';
             }
-            if (!snapshot) summary += ` PR head: \`${run.head_sha.slice(0, 12)}\`.`;
             if (unavailable) summary += '\n\nThe comparison report could not be retrieved or verified.';
             if (failed) summary += '\n\nThe comparison check failed or timed out. See the run for details.';
-            const body = `## Expected Failures\n${marker}\n${stamp}\n\n${summary}\n\n[View comparison run](${link})`;
+            const body = `## Expected Failures\n${marker}\n${stamp}\n\n${summary}\n\nPR head: \`${run.head_sha.slice(0, 12)}\` · [View full report in Actions](${link})`;
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: pr.number, per_page: 100,
