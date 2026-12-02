@@ -45,6 +45,8 @@ MAX_STDERR_TAIL_BYTES = 64 * 1024
 MAX_MESSAGE_BYTES = 2048
 MAX_ANNOTATIONS = 10
 MAX_SUMMARY_BYTES = 1024 * 1024
+MAX_COORD_VALUE = (1 << 31) - 1
+MAX_COORD_DIGITS = len(str(MAX_COORD_VALUE))
 
 
 class CheckError(Exception):
@@ -406,6 +408,8 @@ def install(version, directory, env, *, workspace=None):
         "GOEXPERIMENT": "none",
         "GOWORK": "off",
         "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0",
         "PWD": str(directory),
     }
     raw_host = capture(
@@ -419,7 +423,7 @@ def install(version, directory, env, *, workspace=None):
     os_name, arch, go_version = host
     binary_name = "nilaway.exe" if os_name == "windows" else "nilaway"
     cache_key = hashlib.sha256(
-        f"{version}\0{os_name}\0{arch}\0{go_version}".encode("utf-8")
+        f"{version}\0{os_name}\0{arch}\0{go_version}\0{base_env['GOAMD64']}\0{base_env['GOARM64']}".encode("utf-8")
     ).hexdigest()[:16]
     cache_dir = Path(env["RUNNER_TEMP"]).resolve() / "nilaway-bin" / cache_key
     cached = cache_dir / binary_name
@@ -450,26 +454,24 @@ def parse_position(position):
     match = POSITION_WITH_COL.fullmatch(position)
     if match:
         filename, line_text, col_text = match.groups()
-        try:
-            line, col = int(line_text), int(col_text)
-        except ValueError:
+    else:
+        match = POSITION_LINE_ONLY.fullmatch(position)
+        if not match:
             return None
-        if line < 1:
-            return None
-        return filename, line, (col if col >= 1 else None)
-
-    match = POSITION_LINE_ONLY.fullmatch(position)
-    if match:
         filename, line_text = match.groups()
-        try:
-            line = int(line_text)
-        except ValueError:
-            return None
-        if line < 1:
-            return None
-        return filename, line, None
+        col_text = None
 
-    return None
+    if len(line_text) > MAX_COORD_DIGITS or (
+        col_text is not None and len(col_text) > MAX_COORD_DIGITS
+    ):
+        return None
+
+    line = int(line_text)
+    col = int(col_text) if col_text is not None else 0
+    if not (1 <= line <= MAX_COORD_VALUE) or col > MAX_COORD_VALUE:
+        return None
+
+    return filename, line, (col if col >= 1 else None)
 
 
 def finding_sort_key(finding):
