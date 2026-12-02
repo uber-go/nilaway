@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -104,7 +105,7 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, 
 			return false, fmt.Errorf("base harness has uncommitted changes")
 		}
 
-		diff, err := git(append([]string{"diff", "--name-only", base, candidate, "--"}, append(paths, ":/.github/workflows/expected-failures.yml")...)...)
+		diff, err := git(append([]string{"diff", "--name-only", base, candidate, "--"}, append(paths, ":/.github/workflows/expected-failures.yml", ":/.github/workflows/expected-failures-comment.yml")...)...)
 		if err != nil {
 			return false, err
 		}
@@ -199,12 +200,15 @@ func probe(ctx context.Context, tmp, source, label, tree string, ids []string, c
 			return nil, err
 		}
 
-		if err := os.WriteFile(filepath.Join(dir, "case.go"), cases[id].source, 0o400); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "case.go"), cases[id].source, 0o600); err != nil {
 			return nil, err
 		}
 	}
 
 	binary := filepath.Join(tmp, label+"-probe")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	if _, err := command(ctx, tree, "go", "build", "-mod=readonly", "-o", binary, source); err != nil {
 		return nil, fmt.Errorf("build probe: %w", err)
 	}

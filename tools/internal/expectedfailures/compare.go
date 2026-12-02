@@ -186,7 +186,7 @@ func report(cases map[string]selected, base, candidate map[string]caseResult) (s
 				problems = append(problems, "candidate: "+after.invalid)
 			}
 
-			fmt.Fprintf(&b, "— | No verdict (%s) | | |\n", strings.Join(problems, "; "))
+			fmt.Fprintf(&b, "— | No verdict (%s) |  |  |\n", strings.Join(problems, "; "))
 			failed = true
 			continue
 		}

@@ -17,9 +17,12 @@ package expectedfailures
 import (
 	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,8 +76,20 @@ func TestSnapshot(t *testing.T) {
 		require.NotContains(t, git("worktree", "list"), "nilaway-expected-failures-")
 	}
 
+	git("checkout", "-q", "--detach", base)
+	write(".github/workflows/expected-failures-comment.yml", "edited comment workflow")
+	git("commit", "-qm", "edit comment workflow")
+	commentHead := git("rev-parse", "HEAD")
+	commentMerge := git("commit-tree", git("rev-parse", "HEAD^{tree}"), "-p", base, "-p", commentHead, "-m", "merge comment workflow")
+	git("checkout", "-q", "--detach", base)
+	output.Reset()
+	failed, err := Run(t.Context(), invocationDir, base, commentMerge, commentHead, true, &output)
+	require.NoError(t, err)
+	require.False(t, failed)
+	require.Contains(t, output.String(), "PR changes the harness")
+
 	require.NoError(t, os.WriteFile(filepath.Join(dir, probeSource), []byte("dirty base judge"), 0o600))
-	_, err := Run(t.Context(), invocationDir, base, merge, head, true, &output)
+	_, err = Run(t.Context(), invocationDir, base, merge, head, true, &output)
 	require.ErrorContains(t, err, "uncommitted changes")
 	git("restore", "--", probeSource)
 
@@ -121,6 +136,16 @@ func main() {
 func testRepo(t *testing.T) (dir string, git func(...string) string, write func(string, string)) {
 	t.Helper()
 	dir = t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Cleanup(func() {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					_ = os.Chmod(path, 0o600)
+				}
+				return nil
+			})
+		})
+	}
 	git = func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -207,9 +232,14 @@ func TestReadCorpus(t *testing.T) {
 
 func TestCommandTimeout(t *testing.T) {
 	t.Parallel()
+	if slices.Contains(os.Args, "sleep-helper") {
+		time.Sleep(5 * time.Second)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	out, err := command(ctx, t.TempDir(), "sleep", "5")
+	out, err := command(ctx, t.TempDir(), os.Args[0], "-test.run=^TestCommandTimeout$", "--", "sleep-helper")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, out)
 }

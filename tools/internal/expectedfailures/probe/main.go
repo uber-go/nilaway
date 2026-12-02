@@ -56,7 +56,7 @@ func observe(root string, ids []string) ([]observed, error) {
 
 	pkgs, err := packages.Load(&packages.Config{
 		Mode: packages.LoadAllSyntax, Dir: root,
-		Env: append(os.Environ(), "GOPATH="+root, "GO111MODULE=off", "GOWORK=off", "GOFLAGS=", "GOPACKAGESDRIVER=off", "CGO_ENABLED=0"),
+		Env: append(os.Environ(), "GOPATH="+root, "GOENV=off", "GO111MODULE=off", "GOWORK=off", "GOFLAGS=", "GOPACKAGESDRIVER=off", "CGO_ENABLED=0"),
 	}, paths...)
 	if err != nil {
 		return nil, err

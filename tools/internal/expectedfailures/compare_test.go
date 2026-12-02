@@ -169,5 +169,5 @@ func TestReportPreservesValidVerdicts(t *testing.T) {
 	summary, failed := report(cases, base, candidate)
 	require.True(t, failed)
 	require.Contains(t, summary, "0/2 → 2/2 | Tracked reproduction now passes")
-	require.Contains(t, summary, "No verdict (candidate: unexpected or duplicate finding on line 1)")
+	require.Contains(t, summary, "| No verdict (candidate: unexpected or duplicate finding on line 1) |  |  |\n")
 }
