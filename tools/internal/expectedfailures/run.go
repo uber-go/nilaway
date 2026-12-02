@@ -32,9 +32,17 @@ const probeSource = "tools/internal/expectedfailures/probe/main.go"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// Run compares committed refs from the repository in dir. A nonempty head selects PR mode.
+// Run compares committed refs from the repository in dir.
 // PR mode must be invoked from a clean copy of the base's harness, not the candidate's.
-func Run(ctx context.Context, dir, baseRef, candidateRef, head string, w io.Writer) (bool, error) {
+func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, w io.Writer) (bool, error) {
+	if pr && (!fullSHA.MatchString(baseRef) || !fullSHA.MatchString(candidateRef) || !fullSHA.MatchString(head)) {
+		return false, fmt.Errorf("PR mode requires full base, candidate and head SHAs")
+	}
+
+	if !pr && head != "" {
+		return false, fmt.Errorf("a PR head SHA requires PR mode")
+	}
+
 	git := func(args ...string) (string, error) {
 		out, err := command(ctx, dir, "git", args...)
 		return strings.TrimSpace(string(out)), err
@@ -43,10 +51,6 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, w io.Writ
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
 		return false, err
-	}
-
-	if head != "" && (!fullSHA.MatchString(baseRef) || !fullSHA.MatchString(candidateRef) || !fullSHA.MatchString(head)) {
-		return false, fmt.Errorf("PR mode requires full base, candidate and head SHAs")
 	}
 
 	base, err := git("rev-parse", "--verify", "--end-of-options", baseRef+"^{commit}")
@@ -60,7 +64,7 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, w io.Writ
 	}
 
 	mode := "Local comparison"
-	if head != "" {
+	if pr {
 		if _, err := fmt.Fprintf(w, "## Expected Failures\n\nPR snapshot: base `%s`, head `%s`, merge `%s`.\n\n", base, head, candidate); err != nil {
 			return false, err
 		}
@@ -187,7 +191,7 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, w io.Writ
 	return failed, err
 }
 
-func probe(ctx context.Context, tmp, source, label, tree string, ids []string, cases map[string]selected) (map[string]map[int]bool, error) {
+func probe(ctx context.Context, tmp, source, label, tree string, ids []string, cases map[string]selected) (map[string]caseResult, error) {
 	corpus := filepath.Join(tmp, label+"-corpus")
 	for _, id := range ids {
 		dir := filepath.Join(corpus, packagesPath, id)

@@ -18,6 +18,7 @@ package expectedfailures
 import (
 	"crypto/sha256"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -123,6 +124,27 @@ func parseFixture(id string, source []byte) (fixture, error) {
 		return fixture{}, fmt.Errorf("expected package %s with no imports", id)
 	}
 
+	// Require a syntax node from a function body on each marked line, not just text
+	// before the comment (such as a package clause, block comment, or closing brace).
+	codeLines := make(map[int]bool)
+	ast.Inspect(file, func(n ast.Node) bool {
+		body, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+
+		ast.Inspect(body, func(node ast.Node) bool {
+			switch node.(type) {
+			case *ast.BlockStmt, *ast.EmptyStmt:
+			case ast.Expr, ast.Stmt:
+				codeLines[fset.PositionFor(node.Pos(), false).Line] = true
+			}
+
+			return true
+		})
+		return false
+	})
+
 	var targets []target
 	for _, group := range file.Comments {
 		for _, c := range group.List {
@@ -137,9 +159,7 @@ func parseFixture(id string, source []byte) (fixture, error) {
 			}
 
 			pos := fset.PositionFor(c.Pos(), false)
-			offset := pos.Offset - pos.Column + 1
-			if strings.TrimSpace(string(source[offset:pos.Offset])) == "" ||
-				(text != "xfail:fn" && text != "xfail:fp") {
+			if !codeLines[pos.Line] || (text != "xfail:fn" && text != "xfail:fp") {
 				return fixture{}, fmt.Errorf("invalid xfail marker on line %d", pos.Line)
 			}
 

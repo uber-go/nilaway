@@ -27,14 +27,15 @@ import (
 func main() {
 	base := flag.String("base", "", "base Git revision")
 	candidate := flag.String("candidate", "", "candidate Git revision (merge SHA in PR mode)")
-	head := flag.String("head", "", "PR head SHA; enables strict PR snapshot verification")
+	head := flag.String("head", "", "PR head SHA (required in PR mode)")
+	pr := flag.Bool("pr", false, "verify a pull request merge snapshot")
 	flag.Parse()
-	if *base == "" || *candidate == "" || flag.NArg() != 0 {
+	if (!*pr && (*base == "" || *candidate == "")) || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 
-	failed, err := expectedfailures.Run(context.Background(), ".", *base, *candidate, *head, os.Stdout)
+	failed, err := expectedfailures.Run(context.Background(), ".", *base, *candidate, *head, *pr, os.Stdout)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stdout, "**No comparison:** snapshot, corpus or analysis validation failed. See the command log.")
 		fmt.Fprintf(os.Stderr, "expected-failures: %q\n", err)

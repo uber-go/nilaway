@@ -65,7 +65,12 @@ func selectCases(base, candidate map[string]fixture) map[string]selected {
 	return cases
 }
 
-func decode(data []byte, cases map[string]selected) (map[string]map[int]bool, error) {
+type caseResult struct {
+	lines   map[int]bool
+	invalid string
+}
+
+func decode(data []byte, cases map[string]selected) (map[string]caseResult, error) {
 	var result envelope
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -77,10 +82,11 @@ func decode(data []byte, cases map[string]selected) (map[string]map[int]bool, er
 		return nil, fmt.Errorf("invalid probe result envelope")
 	}
 
-	findings := make(map[string]map[int]bool)
+	findings := make(map[string]caseResult)
 	for _, r := range result.Cases {
 		f, found := cases[r.ID]
-		if !found || findings[r.ID] != nil || r.Lines == nil || r.SHA256 != f.digest() {
+		_, duplicate := findings[r.ID]
+		if !found || duplicate || r.Lines == nil || r.SHA256 != f.digest() {
 			return nil, fmt.Errorf("invalid or duplicate probe record for %q", r.ID)
 		}
 
@@ -89,16 +95,17 @@ func decode(data []byte, cases map[string]selected) (map[string]map[int]bool, er
 			allowed[site.line] = true
 		}
 
-		lines := make(map[int]bool)
+		record := caseResult{lines: make(map[int]bool)}
 		for _, line := range r.Lines {
-			if !allowed[line] || lines[line] {
-				return nil, fmt.Errorf("%s: unexpected or duplicate finding on line %d", r.ID, line)
+			if !allowed[line] || record.lines[line] {
+				record.invalid = fmt.Sprintf("unexpected or duplicate finding on line %d", line)
+				break
 			}
 
-			lines[line] = true
+			record.lines[line] = true
 		}
 
-		findings[r.ID] = lines
+		findings[r.ID] = record
 	}
 
 	return findings, nil
@@ -159,17 +166,43 @@ func compare(c selected, base, candidate map[int]bool) outcome {
 	return o
 }
 
-func report(cases map[string]selected, base, candidate map[string]map[int]bool) (string, bool) {
+func report(cases map[string]selected, base, candidate map[string]caseResult) (string, bool) {
 	var b strings.Builder
 	b.WriteString("| Issue | Fixture | Expected sites: base → candidate | Verdict | Gained lines | Lost lines |\n| --- | --- | --- | --- | --- | --- |\n")
 	failed := false
 	for _, id := range slices.Sorted(maps.Keys(cases)) {
 		c := cases[id]
-		o := compare(c, base[id], candidate[id])
 		// IDs are validated by readCorpus; no analyzer-controlled text enters the summary.
 		issue := strings.TrimPrefix(id, "issue")
-		fmt.Fprintf(&b, "| [#%s](https://github.com/uber-go/nilaway/issues/%s) | %s | %d/%d → %d/%d | %s | %s | %s |\n", issue, issue, c.change, o.before, o.total, o.after, o.total, o.label, strings.Join(o.gained, ", "), strings.Join(o.lost, ", "))
-		failed = failed || o.failed
+		fmt.Fprintf(&b, "| [#%s](https://github.com/uber-go/nilaway/issues/%s) | %s | ", issue, issue, c.change)
+		before, after := base[id], candidate[id]
+		if before.invalid != "" || after.invalid != "" {
+			var problems []string
+			if before.invalid != "" {
+				problems = append(problems, "base: "+before.invalid)
+			}
+
+			if after.invalid != "" {
+				problems = append(problems, "candidate: "+after.invalid)
+			}
+
+			fmt.Fprintf(&b, "— | No verdict (%s) | | |\n", strings.Join(problems, "; "))
+			failed = true
+			continue
+		}
+
+		o := compare(c, before.lines, after.lines)
+		fmt.Fprintf(&b, "%d/%d → %d/%d | %s | %s | %s |\n", o.before, o.total, o.after, o.total, o.label, strings.Join(o.gained, ", "), strings.Join(o.lost, ", "))
+		// Frozen results say nothing about the replacement. Keep the evidence,
+		// but do not report a green check for edits to tracked fixtures.
+		failed = failed || o.failed || c.change == "Edited"
+	}
+
+	for _, c := range cases {
+		if c.change == "Edited" {
+			b.WriteString("\nEdits to tracked reproducers are not supported; the rows above use the frozen base fixtures. Revert the edits or ask a maintainer to review the replacement separately.\n")
+			break
+		}
 	}
 
 	return b.String(), failed
