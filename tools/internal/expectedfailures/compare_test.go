@@ -16,6 +16,7 @@ package expectedfailures
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,6 +38,9 @@ func TestParseFixture(t *testing.T) {
 		{"missing targets", "package issue7\n", "target lines"},
 		{"unknown marker", strings.Replace(validFixture, "xfail:fp", "xfail:unknown", 1), "invalid xfail marker"},
 		{"standalone marker", validFixture + "// xfail:fn\n", "invalid xfail marker"},
+		{"package marker", "package issue7 // xfail:fn\n", "invalid xfail marker"},
+		{"brace marker", "package issue7\nfunc f() {\n} // xfail:fn\n", "invalid xfail marker"},
+		{"comment marker", "package issue7\nfunc f() {\n/* comment */ // xfail:fn\n}\n", "invalid xfail marker"},
 		{"line directive", "//line fake.go:6\n" + validFixture, "line directives"},
 		{"build tag", "//go:build linux\n\n" + validFixture, "build constraints"},
 	} {
@@ -69,7 +73,7 @@ func TestCompare(t *testing.T) {
 	}{
 		{"Unchanged known failure", bad, bad, "", false},
 		{"Tracked reproduction now passes", bad, fixed, "Removed", false},
-		{"Partial improvement", bad, first, "Edited", false},
+		{"Partial improvement", bad, first, "", false},
 		{"Unchanged partial", first, first, "", false},
 		{"Stale (already passing on base)", fixed, fixed, "", false},
 		{"Mixed (includes regression)", first, second, "", true},
@@ -106,14 +110,15 @@ func TestDecode(t *testing.T) {
 		name, id, sha string
 		lines         []int
 		valid         bool
+		invalidCase   bool
 	}{
-		{"empty findings", "issue7", f.digest(), []int{}, true},
-		{"target finding", "issue7", f.digest(), []int{2}, true},
-		{"missing findings", "issue7", f.digest(), nil, false},
-		{"wrong package", "issue8", f.digest(), []int{}, false},
-		{"wrong bytes", "issue7", "other", []int{}, false},
-		{"off target", "issue7", f.digest(), []int{1}, false},
-		{"duplicate findings", "issue7", f.digest(), []int{2, 2}, false},
+		{"empty findings", "issue7", f.digest(), []int{}, true, false},
+		{"target finding", "issue7", f.digest(), []int{2}, true, false},
+		{"missing findings", "issue7", f.digest(), nil, false, false},
+		{"wrong package", "issue8", f.digest(), []int{}, false, false},
+		{"wrong bytes", "issue7", "other", []int{}, false, false},
+		{"off target", "issue7", f.digest(), []int{1}, true, true},
+		{"duplicate findings", "issue7", f.digest(), []int{2, 2}, true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -126,9 +131,15 @@ func TestDecode(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			require.Len(t, result[tt.id], len(tt.lines))
+			if tt.invalidCase {
+				require.Contains(t, result[tt.id].invalid, "unexpected or duplicate finding")
+				return
+			}
+
+			require.Empty(t, result[tt.id].invalid)
+			require.Len(t, result[tt.id].lines, len(tt.lines))
 			for _, line := range tt.lines {
-				require.True(t, result[tt.id][line])
+				require.True(t, result[tt.id].lines[line])
 			}
 		})
 	}
@@ -143,4 +154,20 @@ func TestDecode(t *testing.T) {
 	require.NoError(t, err)
 	_, err = decode(data, map[string]selected{"issue7": {fixture: f}, "issue8": {fixture: f}})
 	require.ErrorContains(t, err, "duplicate")
+}
+
+func TestReportPreservesValidVerdicts(t *testing.T) {
+	t.Parallel()
+	f, err := parseFixture("issue7", []byte(validFixture))
+	require.NoError(t, err)
+	cases := map[string]selected{"issue7": {fixture: f}, "issue8": {fixture: f}}
+	base, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[3]},{"ID":"issue8","SHA256":%q,"Lines":[3]}]}`, f.digest(), f.digest())), cases)
+	require.NoError(t, err)
+	candidate, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[2]},{"ID":"issue8","SHA256":%q,"Lines":[1]}]}`, f.digest(), f.digest())), cases)
+	require.NoError(t, err)
+
+	summary, failed := report(cases, base, candidate)
+	require.True(t, failed)
+	require.Contains(t, summary, "0/2 → 2/2 | Tracked reproduction now passes")
+	require.Contains(t, summary, "No verdict (candidate: unexpected or duplicate finding on line 1)")
 }
