@@ -66,7 +66,7 @@ class ActionTest(unittest.TestCase):
         (self.module / "go.mod").write_text("module example.com/project\n", encoding="utf-8")
         (self.module / "main.go").touch()
         self.env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if not k.startswith("NILAWAY_")},
             "GITHUB_WORKSPACE": str(self.workspace),
             "RUNNER_TEMP": str(self.temp),
             "GITHUB_OUTPUT": str(self.temp / "output"),
@@ -308,6 +308,8 @@ class ActionTest(unittest.TestCase):
                     "CGO_ENABLED": "1",
                     "GOWORK": "auto",
                     "GOEXPERIMENT": "boringcrypto",
+                    "GOAMD64": "v3",
+                    "GOARM64": "v9.0",
                     "PWD": "/other",
                 }
                 with patch.object(action, "capture", side_effect=fake_capture):
@@ -324,6 +326,8 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(calls[1][1]["GOFLAGS"], " ")
                 self.assertEqual(calls[1][1]["GOEXPERIMENT"], "none")
                 self.assertEqual(calls[1][1]["GO111MODULE"], "on")
+                self.assertEqual(calls[1][1]["GOAMD64"], "v1")
+                self.assertEqual(calls[1][1]["GOARM64"], "v8.0")
                 self.assertEqual(calls[1][1]["PWD"], str(work_dir))
 
         for bad_output in (b"linux\n", b"linux\namd64\n\n"):
@@ -442,7 +446,8 @@ class ActionTest(unittest.TestCase):
                 summary.unlink(missing_ok=True)
                 run_env = {
                     **self.env, "NILAWAY_FAIL_ON_FINDINGS": strict, "NILAWAY_VERSION": version,
-                    "GOOS": "linux", "GOARCH": "386", "GOFLAGS": "-tags=fixture",
+                    "GOOS": "linux", "GOARCH": "386", "GOAMD64": "v3", "GOARM64": "v9.0",
+                    "GOFLAGS": "-tags=fixture",
                 }
                 calls = []
 
@@ -489,6 +494,8 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(install_env["GOBIN"], str(cwd / "bin"))
                 self.assertEqual(install_env["GOFLAGS"], " ")
                 self.assertEqual(install_env["GOARCH"], "amd64")
+                self.assertEqual(install_env["GOAMD64"], "v1")
+                self.assertEqual(install_env["GOARM64"], "v8.0")
                 self.assertEqual(install_env["CGO_ENABLED"], "0")
                 if name == "install error":
                     self.assertEqual(len(calls), 4)
@@ -501,6 +508,8 @@ class ActionTest(unittest.TestCase):
                     self.assertEqual(scan_cwd, self.module)
                     self.assertEqual(scan_env["PWD"], str(self.module))
                     self.assertEqual(scan_env["GOARCH"], "386")
+                    self.assertEqual(scan_env["GOAMD64"], "v3")
+                    self.assertEqual(scan_env["GOARM64"], "v9.0")
                     self.assertEqual(scan_env["GOFLAGS"], "-tags=fixture")
                     self.assertEqual(scan_env["GOWORK"], "off")
                     self.assertEqual(scan_env["CGO_ENABLED"], "0")
@@ -767,8 +776,10 @@ class ActionTest(unittest.TestCase):
         external.touch()
 
         huge_digits = "9" * 5000
+        over_max = action.MAX_COORD_VALUE + 1
         invalid_positions = [
-            "-", "main.go:0:4", "main.go:0", f"main.go:{huge_digits}:1",
+            "-", "main.go:0:4", "main.go:0", f"main.go:{over_max}:1", f"main.go:1:{over_max}",
+            f"main.go:{over_max}", f"main.go:{huge_digits}:1", f"main.go:1:{huge_digits}",
             f"main.go:{huge_digits}", "nonexistent.go:1:1", f"{external}:2:1",
         ]
         if try_symlink(self.module / "linked.go", external):
@@ -786,6 +797,14 @@ class ActionTest(unittest.TestCase):
                     action.annotation_position(pos_text, self.module, self.workspace),
                     {"file": f"nested module/{name}", "line": "12"},
                 )
+
+        max_coord = str(action.MAX_COORD_VALUE)
+        self.assertEqual(
+            action.annotation_position(
+                f"{file.name}:{max_coord}:{max_coord}", self.module, self.workspace,
+            ),
+            {"file": f"nested module/{name}", "line": max_coord, "col": max_coord},
+        )
 
         expected_file = action.escape(f"nested module/{name}", property_value=True)
         for location in (file.name, str(file)):

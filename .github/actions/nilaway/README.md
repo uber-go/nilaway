@@ -1,6 +1,6 @@
 # NilAway GitHub Action
 
-Run [NilAway](../../../README.md) on a Go module in GitHub Actions, annotating affected lines and publishing the full findings list to the job summary.
+Run [NilAway](../../../README.md) on a Go module in GitHub Actions, annotating affected lines and publishing findings to the job summary.
 
 > [!NOTE]
 > This composite action lives under `.github/actions/nilaway` to keep action files out of the Go module root, and should be pinned by commit SHA (`uber-go/nilaway/.github/actions/nilaway@<commit-sha>`) rather than moving major tags (which would share the repository's Go module Git tag namespace).
@@ -65,7 +65,7 @@ Because `go.uber.org/nilaway` does not yet publish semver Git tags, `nilaway-ver
 ## Reporting & Annotations
 
 - **Inline annotations**: Up to 10 findings are emitted as inline `::error` (or `::warning` when `fail-on-findings: "false"`) annotations per step (9 in report-only mode when an experimental check is enabled, to stay within GitHub's 10-annotation limit per severity).
-- **Job summary**: The total finding count and a collapsible list of all findings are written to `GITHUB_STEP_SUMMARY` (bounded to GitHub's 1 MiB step summary cap).
+- **Job summary**: The total finding count and a collapsible list of findings are written to `GITHUB_STEP_SUMMARY` within GitHub's remaining 1 MiB step summary budget. When findings exceed that budget, additional entries are omitted with a truncation notice (and if no budget remains, the section is skipped); narrow the scan with `packages` or `exclude-pkgs` to inspect omitted findings.
 
 ## Requirements & Runner Compatibility
 
@@ -89,7 +89,7 @@ Each step scans a single Go module using `-include-pkgs=<module-path>` derived f
 ```
 
 - **cgo**: The scan defaults to `CGO_ENABLED=0` so untrusted pull requests cannot invoke the host C compiler (`#cgo` / `#include`). If a trusted workflow requires cgo to typecheck `import "C"` packages, opt in via `env: CGO_ENABLED: "1"` (avoid enabling cgo on untrusted fork PRs).
-- **`GOFLAGS`**: Build flags such as `-tags=...` are forwarded to the scan, while flags that alter module resolution (such as `-modfile`) are rejected. Flags that require cgo (such as `-race`) conflict with the default `CGO_ENABLED=0`; clear `GOFLAGS` for the NilAway step or opt into `CGO_ENABLED: "1"` in a trusted workflow.
+- **`GOFLAGS`**: Forwarded to the scan (not `go install`), so flags such as `-tags=...` or `-mod=vendor` affect build and dependency resolution. Flags that redirect the active `go.mod` (such as `-modfile`) are rejected. Flags that require cgo (such as `-race`) conflict with the default `CGO_ENABLED=0`; clear `GOFLAGS` for the NilAway step or opt into `CGO_ENABLED: "1"` in a trusted workflow.
 
 ## Caching & Large Codebases
 

@@ -55,7 +55,8 @@ def build_action_env(
     output = runner_temp / "output"
     summary = runner_temp / "summary"
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith("NILAWAY_")},
+        "GOFLAGS": " ",
         "GITHUB_WORKSPACE": str(workspace),
         "RUNNER_TEMP": str(runner_temp),
         "GITHUB_OUTPUT": str(output),
@@ -68,6 +69,8 @@ def build_action_env(
         "NILAWAY_FAIL_ON_FINDINGS": fail_on_findings,
         "NILAWAY_VERSION": version,
     }
+    env.pop("GOWORK", None)
+    env.pop("CGO_ENABLED", None)
     for name in EXPERIMENTAL_FLAGS:
         key = "NILAWAY_" + name.upper().replace("-", "_")
         env[key] = "true" if name == experimental else "false"
@@ -210,8 +213,8 @@ class HeadIntegrationTest(unittest.TestCase):
         tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(tmpdir.cleanup)
         base_env = {
-            **os.environ, "CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": " ",
-            "GOEXPERIMENT": "none",
+            **os.environ, "GO111MODULE": "on", "CGO_ENABLED": "0", "GOWORK": "off",
+            "GOFLAGS": " ", "GOEXPERIMENT": "none", "GOAMD64": "v1", "GOARM64": "v8.0",
         }
         host = subprocess.run(
             ["go", "env", "GOHOSTOS", "GOHOSTARCH"],
