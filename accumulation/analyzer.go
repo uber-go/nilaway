@@ -20,6 +20,7 @@ package accumulation
 import (
 	"errors"
 	"fmt"
+	"go/token"
 	"reflect"
 	"runtime/debug"
 
@@ -72,9 +73,8 @@ func run(p *analysis.Pass) (result interface{}, _ error) {
 		if r := recover(); r != nil {
 			// Deferred functions are executed after a result is generated, so here we modify the
 			// return value `result` in-place.
-			// Diagnostics with invalid positions (<= 0) will be silently suppressed, so here we use 1.
 			d := analysis.Diagnostic{
-				Pos:     1,
+				Pos:     internalErrorPos(pass),
 				Message: fmt.Sprintf("%s: %s\n%s", config.InternalPanicPrefix, r, string(debug.Stack())),
 			}
 			if diagnostics, ok := result.([]analysis.Diagnostic); ok {
@@ -97,8 +97,7 @@ func run(p *analysis.Pass) (result interface{}, _ error) {
 		// For now, if there are any errors in the sub-analyzers, we directly emit diagnostics on the
 		// errors. However, in the future we could implement error recovery and make use of the partial
 		// information to continue the analysis.
-		// Diagnostics with invalid positions (<= 0) will be silently suppressed, so here we use 1.
-		return []analysis.Diagnostic{{Pos: 1, Message: fmt.Sprintf("INTERNAL ERROR(s):\n%s", err)}}, nil
+		return []analysis.Diagnostic{{Pos: internalErrorPos(pass), Message: fmt.Sprintf("INTERNAL ERROR(s):\n%s", err)}}, nil
 	}
 
 	diagnosticEngine := diagnostic.NewEngine(pass)
@@ -151,4 +150,17 @@ func run(p *analysis.Pass) (result interface{}, _ error) {
 // relevant interface implementations that could not be Gob encoded without this call
 func init() {
 	inference.GobRegister()
+}
+
+// internalErrorPos returns the position at which internal errors of the current package are
+// reported. Drivers may load many packages into a single file set, so a fixed position such as 1
+// would point into whichever file was parsed first, possibly in another package, and could then be
+// dropped by file filters. We therefore use the package clause of the first file of the current
+// package, falling back to 1 when no file is available (diagnostics with invalid positions
+// (<= 0) are silently suppressed).
+func internalErrorPos(pass *analysishelper.EnhancedPass) token.Pos {
+	if pass == nil || pass.Pass == nil || len(pass.Files) == 0 || pass.Files[0] == nil {
+		return 1
+	}
+	return pass.Files[0].Package
 }

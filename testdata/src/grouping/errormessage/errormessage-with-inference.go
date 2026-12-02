@@ -84,3 +84,37 @@ func testInference11() {
 	mp := make(map[int]*int)
 	_ = *mp[0] //want "dereferenced"
 }
+
+// Grouped reporting must name both dereferences of the same parameter, in either declaration order.
+// The primary stays at the ordinary conflict; the parenthetical names the other dereference.
+
+func groupCalleeFirst(p *int) {
+	_ = *p
+	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:92:7"`
+}
+
+func callGroupCalleeFirst() {
+	groupCalleeFirst(nil)
+}
+
+func callGroupCalleeAfter() {
+	groupCalleeAfter(nil)
+}
+
+func groupCalleeAfter(p *int) {
+	_ = *p //want `(?s)dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:106:7"`
+	_ = *p
+}
+
+func groupTwoCallers(p *int) {
+	_ = *p
+	_ = *p //want `(?s)errormessage-with-inference\.go:115:18: literal .*dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:110:7"` `(?s)errormessage-with-inference\.go:119:18: literal .*dereferenced.*other place\(s\): "[^"]*errormessage-with-inference\.go:110:7"`
+}
+
+func callGroupTwoCallers1() {
+	groupTwoCallers(nil)
+}
+
+func callGroupTwoCallers2() {
+	groupTwoCallers(nil)
+}

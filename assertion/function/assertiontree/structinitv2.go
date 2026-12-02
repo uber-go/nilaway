@@ -162,10 +162,12 @@ func (r *RootAssertionNode) addSharedCallResultFieldProducer(
 		},
 		Expr: dst,
 	})
-	if !definiteNil {
+	segments := resultPath.Segments()
+	// A definitely nil result is always a field of the result, so segments is not empty then. The
+	// length check is only there for the NilAway self-check.
+	if !definiteNil || len(segments) == 0 {
 		return
 	}
-	segments := resultPath.Segments()
 	r.AddNewTriggers(annotation.FullTrigger{
 		Producer: &annotation.ProduceTrigger{
 			Annotation: &annotation.StructFieldNil{
