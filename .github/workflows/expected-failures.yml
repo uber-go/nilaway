@@ -42,7 +42,12 @@ jobs:
         run: |
           report="$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
           no_comparison() {
-            printf '**No comparison:** %s\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY" "$report"
+            {
+              if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                printf "PR snapshot: base \`%s\`, head \`%s\`, merge \`%s\`.\n\n" "$BASE_SHA" "$HEAD_SHA" "$MERGE_SHA"
+              fi
+              printf '**No comparison:** %s\n' "$1"
+            } | tee -a "$GITHUB_STEP_SUMMARY" "$report"
           }
           if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             no_comparison 'the PR snapshot is missing a full base, head, or merge SHA.'
@@ -65,8 +70,23 @@ jobs:
             exit 1
           fi
 
+      - name: Record a comparison setup failure
+        if: ${{ failure() && steps.compare.outcome == 'skipped' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          {
+            if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              printf "PR snapshot: base \`%s\`, head \`%s\`, merge \`%s\`.\n\n" "$BASE_SHA" "$HEAD_SHA" "$MERGE_SHA"
+            fi
+            printf '**No comparison:** checkout or toolchain setup failed.\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
+
       - name: Upload report for the PR comment
-        if: ${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure') }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/expected-failures-${{ github.run_attempt }}.md

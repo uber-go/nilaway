@@ -15,7 +15,9 @@ jobs:
   comment:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+      (github.event.workflow_run.conclusion == 'success' ||
+       github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'timed_out')
     concurrency:
       group: expected-failures-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
@@ -34,12 +36,13 @@ jobs:
               ...context.repo, run_id: run.id, per_page: 100,
             });
             const name = `expected-failures-${run.run_attempt}.md`;
-            const artifact = data.artifacts.find(a => a.name === name && !a.expired);
-            return artifact && artifact.size_in_bytes <= 60000 ? String(artifact.id) : '';
+            const artifact = data.artifacts.find(a => a.name === name);
+            if (!artifact) return '';
+            return !artifact.expired && artifact.size_in_bytes <= 60000 ? String(artifact.id) : 'unavailable';
 
       - name: Download the report without extracting files
         id: download
-        if: steps.artifact.outputs.result != ''
+        if: steps.artifact.outputs.result != '' && steps.artifact.outputs.result != 'unavailable'
         uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ steps.artifact.outputs.result }}
@@ -49,23 +52,40 @@ jobs:
           skip-decompress: true
 
       - name: Update the PR comment
-        if: steps.download.outcome == 'success'
+        if: ${{ !cancelled() }}
         uses: actions/github-script@v9
         env:
-          REPORT_DIR: ${{ steps.download.outputs.download-path }}
+          REPORT_DIR: ${{ steps.download.outcome == 'success' && steps.download.outputs.download-path || '' }}
+          REPORT_UNAVAILABLE: ${{ steps.artifact.outcome == 'failure' || steps.artifact.outputs.result == 'unavailable' || steps.download.outcome == 'failure' }}
         with:
           script: |
             const run = context.payload.workflow_run;
             const repository = run.head_repository;
             if (run.path !== '.github/workflows/expected-failures.yml' || !repository?.owner?.login) return;
 
-            // Fork runs can have an empty pull_requests array. Resolve through GitHub,
-            // never through a PR number in the uploaded report.
+            // A superseded completion can arrive after the same run has been retried.
+            const {data: currentRun} = await github.rest.actions.getWorkflowRun({
+              ...context.repo, run_id: run.id,
+            });
+            if (currentRun.status !== 'completed' || currentRun.run_attempt !== run.run_attempt) return;
+            const failed = run.conclusion === 'failure' || run.conclusion === 'timed_out';
+            const unavailable = process.env.REPORT_UNAVAILABLE === 'true';
+            // A successful run with neither a report nor a retrieval error might
+            // just be a skipped comparison (for example, a title edit).
+            if (!process.env.REPORT_DIR && !failed && !unavailable) return;
+
+            // Prefer GitHub's PR association. For fork runs without one, uniquely
+            // match the exact head and rule out PRs opened after the source run.
             const {data: pulls} = await github.rest.pulls.list({
               ...context.repo, state: 'open', base: 'main',
               head: `${repository.owner.login}:${run.head_branch}`,
             });
-            const matches = pulls.filter(pr => pr.head.repo?.id === repository.id && pr.head.sha === run.head_sha);
+            const matches = pulls.filter(pr =>
+              pr.head.repo?.id === repository.id && pr.head.sha === run.head_sha &&
+              (run.pull_requests?.length
+                ? run.pull_requests.some(associated => associated.number === pr.number)
+                : Date.parse(pr.created_at) <= Date.parse(run.created_at))
+            );
             if (matches.length !== 1) return;
             const pr = matches[0];
 
@@ -105,12 +125,14 @@ jobs:
                   return !change && !gained && !lost && /^(Unchanged|Stale)/.test(status);
                 });
                 summary = unchanged ? 'No changes in tracked reproducer results.' : 'Tracked reproducer changes or errors are shown below.';
-                summary += `\n\nBase \`${snapshot[1].slice(0, 12)}\` → merge \`${snapshot[3].slice(0, 12)}\`.\n\n${[header, lines[start + 1], ...rows].join('\n')}`;
+                summary += `\n\nBase \`${snapshot[1].slice(0, 12)}\` → merge \`${snapshot[3].slice(0, 12)}\` (PR head \`${snapshot[2].slice(0, 12)}\`).\n\n${[header, lines[start + 1], ...rows].join('\n')}`;
               }
             } else if (snapshot && lines.includes('No tracked reproducers; no comparison.')) {
               summary = 'No tracked reproducers; no comparison.';
             }
-            if (run.conclusion === 'failure') summary += '\n\nThe comparison check failed. See the run for details.';
+            if (!snapshot) summary += ` PR head: \`${run.head_sha.slice(0, 12)}\`.`;
+            if (unavailable) summary += '\n\nThe comparison report could not be retrieved or verified.';
+            if (failed) summary += '\n\nThe comparison check failed or timed out. See the run for details.';
             const body = `## Expected Failures\n${marker}\n${stamp}\n\n${summary}\n\n[View comparison run](${link})`;
 
             const comments = await github.paginate(github.rest.issues.listComments, {
