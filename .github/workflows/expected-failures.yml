@@ -31,6 +31,7 @@ jobs:
           cache: false
 
       - name: Compare using the base harness
+        id: compare
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -39,23 +40,36 @@ jobs:
           GOTOOLCHAIN: local
           GOWORK: off
         run: |
+          report="$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
+          no_comparison() {
+            printf '**No comparison:** %s\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY" "$report"
+          }
           if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo '**No comparison:** the PR snapshot is missing a full base, head, or merge SHA.' >> "$GITHUB_STEP_SUMMARY"
+            no_comparison 'the PR snapshot is missing a full base, head, or merge SHA.'
             exit 1
           fi
           if ! git switch --detach "$BASE_SHA"; then
-            echo '**No comparison:** the base snapshot is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            no_comparison 'the base snapshot is unavailable.'
             exit 1
           fi
           if [[ ! -f tools/cmd/expected-failures/main.go || ! -f tools/internal/expectedfailures/probe/main.go ]]; then
-            echo '**No comparison:** the base snapshot does not contain the harness.' >> "$GITHUB_STEP_SUMMARY"
+            no_comparison 'the base snapshot does not contain the harness.'
             exit 1
           fi
           cd tools
           if ! go run -mod=readonly ./cmd/expected-failures \
-            -pr -base "$BASE_SHA" -candidate "$MERGE_SHA" -head "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"; then
-            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
-              echo '**No comparison:** the base harness could not run.' >> "$GITHUB_STEP_SUMMARY"
+            -pr -base "$BASE_SHA" -candidate "$MERGE_SHA" -head "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY" "$report"; then
+            if [[ ! -s "$report" ]]; then
+              no_comparison 'the base harness could not run.'
             fi
             exit 1
           fi
+
+      - name: Upload report for the PR comment
+        if: ${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/expected-failures-${{ github.run_attempt }}.md
+          archive: false
+          retention-days: 3
+          if-no-files-found: error
