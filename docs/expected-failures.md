@@ -25,8 +25,10 @@ An established fixture comes from the base revision and is run unchanged on both
 
 ## Read the PR check
 
-Open the **Expected Failures** Actions run and read its job summary. It compares the PR's proposed merge with that merge's exact `main` parent, using the parent commit's harness and the same frozen fixtures on both sides. This is the event's snapshot; it does not follow a moving `main`. The run needs an available merge result and is subject to normal fork-workflow approval.
+The **Expected Failures** check compares the PR's proposed merge with that merge's exact `main` parent, using the parent commit's harness and the same frozen fixtures on both sides. This is the event's snapshot; it does not follow a moving `main`. The run needs an available merge result and is subject to normal fork-workflow approval.
 
-The check is advisory and does not post comments or update issues. Known failures and improvements are normal results. Regressions, invalid enrollments, and errors make the check fail; an incomplete analysis never counts as a fix. A tracked reproduction passing is evidence about that small case only, not a substitute for existing CI or review.
+Like the Golden Test, the comparison runs with read-only permissions and uploads a report. A separate workflow updates one bot comment for the current PR snapshot, including an explicit note when there are no changes. The comment links to the comparison run and its job summary. The comment workflow is loaded from the default branch, so it won't run until it lands there.
+
+The check is advisory and does not update tracked issues. Known failures and improvements are normal results. Regressions, invalid enrollments, and errors make the check fail; an incomplete analysis never counts as a fix. A tracked reproduction passing is evidence about that small case only, not a substitute for existing CI or review.
 
 When proposing a fixture, verify the issue is still open with `gh issue view <number> --repo uber-go/nilaway` and reproduce the known failure locally. When a tracked repro passes, add an ordinary analyzer regression test and remove the expected-failure fixture in the same PR or a follow-up. The old frozen fixture still runs when evaluating its removal. Treat a removal without a passing result as an explicit maintainer review decision.
