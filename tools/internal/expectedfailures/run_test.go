@@ -29,29 +29,10 @@ import (
 
 func TestSnapshot(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
-		return strings.TrimSpace(string(out))
-	}
+	dir, git, write := testRepo(t)
 
-	git("init", "-q")
-	git("config", "user.email", "nilaway@example.invalid")
-	git("config", "user.name", "NilAway Test")
-	git("config", "commit.gpgsign", "false")
 	git("commit", "--allow-empty", "-qm", "before harness")
 	absent := git("rev-parse", "HEAD")
-	write := func(path, text string) {
-		t.Helper()
-		name := filepath.Join(dir, path)
-		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
-		require.NoError(t, os.WriteFile(name, []byte(text), 0o600))
-		git("add", "--", path)
-	}
 
 	write(probeSource, "base probe")
 	write("tools/cmd/expected-failures/main.go", "base judge")
@@ -74,10 +55,11 @@ func TestSnapshot(t *testing.T) {
 		{base, wrongBase, head, "merge parents"},
 		{base, head, head, "merge parents"},
 		{"HEAD", merge, head, "requires full"},
+		{base, merge, "", "requires full"},
 		{absent, noJudge, head, "exact base"},
 	} {
 		output.Reset()
-		failed, err := Run(t.Context(), invocationDir, tt.base, tt.merge, tt.head, &output)
+		failed, err := Run(t.Context(), invocationDir, tt.base, tt.merge, tt.head, true, &output)
 		require.False(t, failed)
 		if tt.wantError != "" {
 			require.ErrorContains(t, err, tt.wantError)
@@ -92,13 +74,74 @@ func TestSnapshot(t *testing.T) {
 	}
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, probeSource), []byte("dirty base judge"), 0o600))
-	_, err := Run(t.Context(), invocationDir, base, merge, head, &output)
+	_, err := Run(t.Context(), invocationDir, base, merge, head, true, &output)
 	require.ErrorContains(t, err, "uncommitted changes")
 	git("restore", "--", probeSource)
 
 	git("checkout", "-q", "--detach", absent)
-	_, err = Run(t.Context(), dir, absent, noJudge, head, &output)
+	_, err = Run(t.Context(), dir, absent, noJudge, head, true, &output)
 	require.ErrorContains(t, err, "base harness not available")
+}
+
+func TestSnapshotUsesFrozenFixtureAndBaseProbe(t *testing.T) {
+	t.Parallel()
+	dir, git, write := testRepo(t)
+	fixturePath := filepath.Join(corpusPath, packagesPath, "issue7", "case.go")
+	write(fixturePath, validFixture)
+	write("go.mod", "module example.invalid/harness\n\ngo 1.26.0\n")
+	write("tools/cmd/expected-failures/main.go", "base judge")
+	// The probe hashes the staged fixture itself, so comparing replacement
+	// bytes on either side would fail the run's digest check.
+	write(probeSource, `package main
+import ("crypto/sha256"; "fmt"; "os"; "path/filepath"; "strings")
+func main() {
+  source, err := os.ReadFile(filepath.Join(os.Args[1], "src", "go.uber.org", "xfail", "issue7", "case.go"))
+  if err != nil { panic(err) }
+  if strings.Contains(string(source), "notDefined") { panic("replacement fixture is not valid") }
+  fmt.Printf("{\"Version\":1,\"Cases\":[{\"ID\":\"issue7\",\"SHA256\":\"%x\",\"Lines\":[3]}]}", sha256.Sum256(source))
+}`)
+	git("commit", "-qm", "base fixture and probe")
+	base := git("rev-parse", "HEAD")
+	write(fixturePath, strings.Replace(validFixture, "*p", "notDefined", 1))
+	write(probeSource, "invalid Go: candidate probe must not be built")
+	git("commit", "-qm", "edit fixture and probe")
+	head := git("rev-parse", "HEAD")
+	merge := git("commit-tree", git("rev-parse", "HEAD^{tree}"), "-p", base, "-p", head, "-m", "merge")
+	git("checkout", "-q", "--detach", base)
+
+	var output bytes.Buffer
+	failed, err := Run(t.Context(), filepath.Join(dir, "tools"), base, merge, head, true, &output)
+	require.NoError(t, err)
+	require.True(t, failed, "an unvalidated fixture edit must not pass")
+	require.Contains(t, output.String(), "Edited | 0/2 → 0/2 | Unchanged known failure")
+	require.Contains(t, output.String(), "Edits to tracked reproducers are not supported")
+	require.Contains(t, output.String(), "PR changes the harness")
+}
+
+func testRepo(t *testing.T) (dir string, git func(...string) string, write func(string, string)) {
+	t.Helper()
+	dir = t.TempDir()
+	git = func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("config", "user.email", "nilaway@example.invalid")
+	git("config", "user.name", "NilAway Test")
+	git("config", "commit.gpgsign", "false")
+	write = func(path, text string) {
+		t.Helper()
+		name := filepath.Join(dir, path)
+		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
+		require.NoError(t, os.WriteFile(name, []byte(text), 0o600))
+		git("add", "--", path)
+	}
+
+	return dir, git, write
 }
 
 func TestProbeProcess(t *testing.T) {
@@ -131,7 +174,8 @@ func main() { fmt.Fprintln(os.Stderr, "INTERNAL ERROR(s) at position 1"); os.Exi
 
 			require.NoError(t, err)
 			require.Contains(t, result, "issue7")
-			require.Empty(t, result["issue7"])
+			require.Empty(t, result["issue7"].lines)
+			require.Empty(t, result["issue7"].invalid)
 		})
 	}
 }
