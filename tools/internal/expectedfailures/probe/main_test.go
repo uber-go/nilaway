@@ -31,8 +31,7 @@ func TestValidateDiagnostic(t *testing.T) {
 	}
 }
 
-func TestObserve(t *testing.T) {
-	t.Parallel()
+func TestObserve(t *testing.T) { //nolint:paralleltest // observe mutates global config.Analyzer.Flags.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	for id, source := range map[string]string{

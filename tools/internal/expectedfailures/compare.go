@@ -16,6 +16,7 @@ package expectedfailures
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -166,11 +167,24 @@ func compare(c selected, base, candidate map[int]bool) outcome {
 	return o
 }
 
+func sortedIssueIDs(cases map[string]selected) []string {
+	ids := slices.Collect(maps.Keys(cases))
+	slices.SortFunc(ids, func(a, b string) int {
+		na, ea := strconv.Atoi(strings.TrimPrefix(a, "issue"))
+		nb, eb := strconv.Atoi(strings.TrimPrefix(b, "issue"))
+		if ea == nil && eb == nil && na != nb {
+			return cmp.Compare(na, nb)
+		}
+		return strings.Compare(a, b)
+	})
+	return ids
+}
+
 func report(cases map[string]selected, base, candidate map[string]caseResult) (string, bool) {
 	var b strings.Builder
 	b.WriteString("| Issue | Fixture | Expected sites: base → candidate | Verdict | Gained lines | Lost lines |\n| --- | --- | --- | --- | --- | --- |\n")
 	failed := false
-	for _, id := range slices.Sorted(maps.Keys(cases)) {
+	for _, id := range sortedIssueIDs(cases) {
 		c := cases[id]
 		// IDs are validated by readCorpus; no analyzer-controlled text enters the summary.
 		issue := strings.TrimPrefix(id, "issue")

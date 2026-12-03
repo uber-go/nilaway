@@ -43,6 +43,9 @@ func TestParseFixture(t *testing.T) {
 		{"comment marker", "package issue7\nfunc f() {\n/* comment */ // xfail:fn\n}\n", "invalid xfail marker"},
 		{"line directive", "//line fake.go:6\n" + validFixture, "line directives"},
 		{"build tag", "//go:build linux\n\n" + validFixture, "build constraints"},
+		{"nolint directive", strings.Replace(validFixture, "xfail:fn", "nolint:nilaway", 1), "nolint"},
+		{"triple slash marker", strings.Replace(validFixture, "// xfail:fn", "/// xfail:fn", 1), "invalid xfail marker"},
+		{"block comment marker", strings.Replace(validFixture, "// xfail:fn", "/* xfail:fn */", 1), "invalid xfail marker"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -160,14 +163,15 @@ func TestReportPreservesValidVerdicts(t *testing.T) {
 	t.Parallel()
 	f, err := parseFixture("issue7", []byte(validFixture))
 	require.NoError(t, err)
-	cases := map[string]selected{"issue7": {fixture: f}, "issue8": {fixture: f}}
-	base, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[3]},{"ID":"issue8","SHA256":%q,"Lines":[3]}]}`, f.digest(), f.digest())), cases)
+	cases := map[string]selected{"issue7": {fixture: f}, "issue12": {fixture: f}}
+	base, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[3]},{"ID":"issue12","SHA256":%q,"Lines":[3]}]}`, f.digest(), f.digest())), cases)
 	require.NoError(t, err)
-	candidate, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[2]},{"ID":"issue8","SHA256":%q,"Lines":[1]}]}`, f.digest(), f.digest())), cases)
+	candidate, err := decode([]byte(fmt.Sprintf(`{"Version":1,"Cases":[{"ID":"issue7","SHA256":%q,"Lines":[2]},{"ID":"issue12","SHA256":%q,"Lines":[1]}]}`, f.digest(), f.digest())), cases)
 	require.NoError(t, err)
 
 	summary, failed := report(cases, base, candidate)
 	require.True(t, failed)
 	require.Contains(t, summary, "0/2 → 2/2 | Tracked reproduction now passes")
 	require.Contains(t, summary, "| No verdict (candidate: unexpected or duplicate finding on line 1) |  |  |\n")
+	require.Less(t, strings.Index(summary, "[#7]"), strings.Index(summary, "[#12]"))
 }
