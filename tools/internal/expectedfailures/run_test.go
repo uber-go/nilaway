@@ -76,6 +76,13 @@ func TestSnapshot(t *testing.T) {
 		require.NotContains(t, git("worktree", "list"), "nilaway-expected-failures-")
 	}
 
+	missingSHA := strings.Repeat("0", 40)
+	output.Reset()
+	failed, err := Run(t.Context(), invocationDir, missingSHA, merge, head, true, &output)
+	require.Error(t, err)
+	require.False(t, failed)
+	require.Contains(t, output.String(), "PR snapshot: base `"+missingSHA+"`, head `"+head+"`, merge `"+merge+"`.")
+
 	git("checkout", "-q", "--detach", base)
 	write(".github/workflows/expected-failures-comment.yml", "edited comment workflow")
 	git("commit", "-qm", "edit comment workflow")
@@ -83,7 +90,7 @@ func TestSnapshot(t *testing.T) {
 	commentMerge := git("commit-tree", git("rev-parse", "HEAD^{tree}"), "-p", base, "-p", commentHead, "-m", "merge comment workflow")
 	git("checkout", "-q", "--detach", base)
 	output.Reset()
-	failed, err := Run(t.Context(), invocationDir, base, commentMerge, commentHead, true, &output)
+	failed, err = Run(t.Context(), invocationDir, base, commentMerge, commentHead, true, &output)
 	require.NoError(t, err)
 	require.False(t, failed)
 	require.Contains(t, output.String(), "PR changes the harness")
@@ -131,6 +138,13 @@ func main() {
 	require.Contains(t, output.String(), "Edited | 0/2 → 0/2 | Unchanged known failure")
 	require.Contains(t, output.String(), "Edits to tracked reproducers are not supported")
 	require.Contains(t, output.String(), "PR changes the harness")
+
+	output.Reset()
+	failed, err = Run(t.Context(), filepath.Join(dir, "tools"), base, base, "", false, &output)
+	require.NoError(t, err)
+	require.False(t, failed)
+	require.Contains(t, output.String(), "Local comparison")
+	require.Contains(t, output.String(), "|  | 0/2 → 0/2 | Unchanged known failure |  |  |")
 }
 
 func testRepo(t *testing.T) (dir string, git func(...string) string, write func(string, string)) {
@@ -241,5 +255,6 @@ func TestCommandTimeout(t *testing.T) {
 	defer cancel()
 	out, err := command(ctx, t.TempDir(), os.Args[0], "-test.run=^TestCommandTimeout$", "--", "sleep-helper")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, filepath.Base(os.Args[0]))
 	require.Nil(t, out)
 }

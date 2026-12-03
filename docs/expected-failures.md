@@ -19,6 +19,6 @@ Use `testdata/expectedfailures/src/go.uber.org/xfail/issue<N>/case.go`, with `pa
 - `// xfail:fp`: base incorrectly reports here; the corrected analyzer should not report.
 - `// xfail:fn`: base incorrectly misses a finding; the corrected analyzer should report here.
 
-An unmarked or duplicate finding prevents a verdict for that reproducer; other valid results are still reported. Failed or incomplete analysis does not count as zero findings. The count in the report is the number of sites with **expected** behavior, not the number of findings.
+An unmarked or duplicate finding prevents a verdict for that reproducer; other valid results are still reported. Analysis runs with `-group-error-messages=false`, so multiple nil flows reported on the same line count as a duplicate finding; split distinct operations across lines when needed. Failed or incomplete analysis does not count as zero findings. The count in the report is the number of sites with **expected** behavior, not the number of findings.
 
 An established fixture comes from the base revision and is run unchanged on both revisions, even when the candidate edits or deletes it. The report calls out that edit or removal. In-place edits are not supported: the frozen comparison still appears, but the check fails because it did not validate the replacement. A new fixture is run on both sides and is eligible only if both reproduce its documented known failure. If the candidate already makes a new case pass, use an ordinary regression test instead.

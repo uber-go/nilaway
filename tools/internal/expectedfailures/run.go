@@ -18,13 +18,11 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 )
@@ -36,11 +34,15 @@ var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // Run compares committed refs from the repository in dir.
 // PR mode must be invoked from a clean copy of the base's harness, not the candidate's.
 func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, w io.Writer) (bool, error) {
-	if pr && (!fullSHA.MatchString(baseRef) || !fullSHA.MatchString(candidateRef) || !fullSHA.MatchString(head)) {
-		return false, fmt.Errorf("PR mode requires full base, candidate and head SHAs")
-	}
+	if pr {
+		if !fullSHA.MatchString(baseRef) || !fullSHA.MatchString(candidateRef) || !fullSHA.MatchString(head) {
+			return false, fmt.Errorf("PR mode requires full base, candidate and head SHAs")
+		}
 
-	if !pr && head != "" {
+		if _, err := fmt.Fprintf(w, "## Expected Failures\n\nPR snapshot: base `%s`, head `%s`, merge `%s`.\n\n", baseRef, head, candidateRef); err != nil {
+			return false, err
+		}
+	} else if head != "" {
 		return false, fmt.Errorf("a PR head SHA requires PR mode")
 	}
 
@@ -66,11 +68,7 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, 
 
 	mode := "Local comparison"
 	if pr {
-		if _, err := fmt.Fprintf(w, "## Expected Failures\n\nPR snapshot: base `%s`, head `%s`, merge `%s`.\n\n", base, head, candidate); err != nil {
-			return false, err
-		}
-
-		parents, err := git("show", "-s", "--format=%P", candidate)
+		parents, err := git("-c", "log.showSignature=false", "show", "-s", "--format=%P", candidate)
 		if err != nil {
 			return false, err
 		}
@@ -139,10 +137,11 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, 
 
 	defer func() { _ = os.RemoveAll(tmp) }()
 	// Go may canonicalize the GOPATH through a symlink (for example /var on macOS).
-	tmp, err = filepath.EvalSymlinks(tmp)
+	resolvedTmp, err := filepath.EvalSymlinks(tmp)
 	if err != nil {
 		return false, err
 	}
+	tmp = resolvedTmp
 
 	baseTree := filepath.Join(tmp, "base")
 	candidateTree := filepath.Join(tmp, "candidate")
@@ -174,7 +173,7 @@ func Run(ctx context.Context, dir, baseRef, candidateRef, head string, pr bool, 
 		return false, err
 	}
 
-	ids := slices.Sorted(maps.Keys(cases))
+	ids := sortedIssueIDs(cases)
 	// Stage a separate copy for each probe, so accidental changes in one cannot affect the other.
 	source := filepath.Join(root, probeSource)
 	baseResults, err := probe(ctx, tmp, source, "base", baseTree, ids, cases)
@@ -209,7 +208,7 @@ func probe(ctx context.Context, tmp, source, label, tree string, ids []string, c
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	if _, err := command(ctx, tree, "go", "build", "-mod=readonly", "-o", binary, source); err != nil {
+	if _, err := command(ctx, tree, "go", "build", "-mod=readonly", "-trimpath", "-o", binary, source); err != nil {
 		return nil, fmt.Errorf("build probe: %w", err)
 	}
 
@@ -226,11 +225,18 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOENV=off", "GOFLAGS=", "GO111MODULE=", "GOWORK=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(os.Environ(), "GOENV=off", "GOFLAGS=", "GO111MODULE=", "GOWORK=off", "GOTOOLCHAIN=local", "GOOS=", "GOARCH=", "GOAMD64=", "GOARM64=", "GOEXPERIMENT=")
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		var stderr []byte
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = exit.Stderr
+		}
+		if len(stderr) > 0 {
+			return nil, fmt.Errorf("%s: %w: %q", filepath.Base(name), ctx.Err(), stderr)
+		}
+		return nil, fmt.Errorf("%s: %w", filepath.Base(name), ctx.Err())
 	}
 
 	if exit, ok := err.(*exec.ExitError); ok {
