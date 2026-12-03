@@ -21,6 +21,7 @@ jobs:
     concurrency:
       group: expected-failures-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -94,7 +95,9 @@ jobs:
             const marker = '<!-- nilaway-expected-failures -->';
             const stamp = `<!-- run: ${run.run_number}/${run.run_attempt} -->`;
             const link = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
+            const unavailableNotice = '\n\nThe comparison report could not be retrieved or verified.';
             let summary = 'No valid comparison was available.';
+            let parsed = false;
             let report = '';
             if (process.env.REPORT_DIR) {
               const files = fs.readdirSync(process.env.REPORT_DIR, {withFileTypes: true});
@@ -118,6 +121,7 @@ jobs:
               const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (\d{1,2}\/\d{1,2} → \d{1,2}\/\d{1,2}|—) \| ([^|]+) \| (\d{1,6}(?:, \d{1,6})*)? \| (\d{1,6}(?:, \d{1,6})*)? \|$/;
               const matches = rows.map(line => line.match(row));
               if (rows.length <= 200 && matches.every(match => match && verdict.test(match[4]))) {
+                parsed = true;
                 const notable = matches.filter(([, , fixture, , status, gained, lost]) =>
                   fixture || gained || lost || !/^(Unchanged|Stale)/.test(status)
                 );
@@ -141,9 +145,10 @@ jobs:
                 }
               }
             } else if (validSnapshot && lines.includes('No tracked reproducers; no comparison.')) {
+              parsed = true;
               summary = 'No tracked reproducers; no comparison.';
             }
-            if (unavailable) summary += '\n\nThe comparison report could not be retrieved or verified.';
+            if (unavailable) summary += unavailableNotice;
             if (failed) summary += '\n\nThe comparison check failed or timed out. See the run for details.';
             const body = `## Expected Failures\n${marker}\n${stamp}\n\n${summary}\n\nPR head: \`${run.head_sha.slice(0, 12)}\` · [View full report in Actions](${link})`;
 
@@ -153,7 +158,9 @@ jobs:
             const existing = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(`## Expected Failures\n${marker}\n`));
             if (existing) {
               const prior = existing.body.match(/^<!-- run: (\d+)\/(\d+) -->$/m);
-              if (prior && (+prior[1] > run.run_number || (+prior[1] === run.run_number && +prior[2] >= run.run_attempt))) return;
+              const equalStamp = Boolean(prior && +prior[1] === run.run_number && +prior[2] === run.run_attempt);
+              const repairFallback = equalStamp && parsed && !unavailable && existing.body.includes(unavailableNotice);
+              if (prior && (+prior[1] > run.run_number || (+prior[1] === run.run_number && +prior[2] > run.run_attempt) || (equalStamp && !repairFallback))) return;
               await github.rest.issues.updateComment({...context.repo, comment_id: existing.id, body});
             } else {
               await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
