@@ -15,24 +15,12 @@
 package issue134
 
 // https://github.com/uber-go/nilaway/issues/134
-// The named length guard makes the slicing operation safe independently of the helper.
-func guardedSlice() []string {
-	s := getSlice()
+// The named length guard makes the slicing operation safe even when s is nilable.
+// nilable(s)
+func guardedSlice(s []string) []string {
 	hasMore := len(s) > 1
 	if hasMore {
 		s = s[:1] // xfail:fp
 	}
 	return s
-}
-
-func getSlice() []string {
-	var s []string
-	appendThroughPointer(&s)
-	return s
-}
-
-func appendThroughPointer(p *[]string) {
-	if p != nil {
-		*p = append(*p, "a")
-	}
 }

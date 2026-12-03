@@ -15,7 +15,7 @@
 package issue301
 
 // https://github.com/uber-go/nilaway/issues/301
-// The constructor sets the Value interface to nil; Get returns that nil interface.
+// The constructor sets the value interface to nil; get returns that nil interface.
 type accessor interface{ get() value }
 
 type value interface{ use() value }
@@ -28,5 +28,6 @@ func newAccessor() accessor { return &implementation{field: nil} }
 
 func callThroughAccessor() {
 	a := newAccessor()
-	_ = a.get().use() // xfail:fn
+	v := a.get()
+	_ = v.use() // xfail:fn
 }

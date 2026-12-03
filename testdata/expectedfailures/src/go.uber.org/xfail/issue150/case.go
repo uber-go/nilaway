@@ -17,7 +17,10 @@ package issue150
 // https://github.com/uber-go/nilaway/issues/150
 // With a valid root and an absent children key, the assertion sees a nil interface.
 func readChildren(data map[string]any) []any {
-	root := data["root"].(map[string]any)
+	root, ok := data["root"].(map[string]any)
+	if !ok {
+		return nil
+	}
 	return root["children"].([]any) // xfail:fn
 }
 

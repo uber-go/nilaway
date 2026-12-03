@@ -16,6 +16,7 @@ package issue292
 
 // https://github.com/uber-go/nilaway/issues/292
 // The integer sentinel is set only on the same path that assigns a non-nil pointer.
+// nilable(p)
 func correlatedAssignment(p *int) {
 	var result *int
 	var ready int
@@ -27,5 +28,3 @@ func correlatedAssignment(p *int) {
 		_ = *result // xfail:fp
 	}
 }
-
-func call() { correlatedAssignment(new(int)) }

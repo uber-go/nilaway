@@ -28,7 +28,9 @@ func fromIf(input []int) []*int {
 }
 
 func readIfResult() {
-	_ = *fromIf([]int{1, 2})[0] // xfail:fp
+	s := fromIf([]int{1, 2})
+	p := s[0] // xfail:fp
+	_ = *p
 }
 
 func fromSwitch(input []int) []*int {
@@ -45,5 +47,7 @@ func fromSwitch(input []int) []*int {
 }
 
 func readSwitchResult() {
-	_ = *fromSwitch([]int{1, 2})[0] // xfail:fp
+	s := fromSwitch([]int{1, 2})
+	p := s[0] // xfail:fp
+	_ = *p
 }
