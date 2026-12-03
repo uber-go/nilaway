@@ -1,0 +1,167 @@
+name: Expected Failures Comment
+
+# Keep PR code in the read-only workflow. This publisher never checks out PR code
+# or extracts an archive, and treats the report as untrusted data.
+on:
+  workflow_run:
+    workflows: [Expected Failures]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'success' ||
+       github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'timed_out')
+    concurrency:
+      group: expected-failures-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Locate the current attempt's report
+        id: artifact
+        uses: actions/github-script@v9
+        with:
+          result-encoding: string
+          script: |
+            const run = context.payload.workflow_run;
+            if (run.path !== '.github/workflows/expected-failures.yml') return '';
+            const {data} = await github.rest.actions.listWorkflowRunArtifacts({
+              ...context.repo, run_id: run.id, per_page: 100,
+            });
+            const name = `expected-failures-${run.run_attempt}.md`;
+            const artifact = data.artifacts.find(a => a.name === name);
+            if (!artifact) return '';
+            return !artifact.expired && artifact.size_in_bytes <= 60000 ? String(artifact.id) : 'unavailable';
+
+      - name: Download the report without extracting files
+        id: download
+        if: steps.artifact.outputs.result != '' && steps.artifact.outputs.result != 'unavailable'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.artifact.outputs.result }}
+          path: ${{ runner.temp }}/expected-failures-comment
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          skip-decompress: true
+
+      - name: Update the PR comment
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v9
+        env:
+          REPORT_DIR: ${{ steps.download.outcome == 'success' && steps.download.outputs.download-path || '' }}
+          REPORT_UNAVAILABLE: ${{ steps.artifact.outcome == 'failure' || steps.artifact.outputs.result == 'unavailable' || steps.download.outcome == 'failure' }}
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const repository = run.head_repository;
+            if (run.path !== '.github/workflows/expected-failures.yml' || !repository?.owner?.login || !run.head_branch) return;
+
+            // A superseded completion can arrive after the same run has been retried.
+            const {data: currentRun} = await github.rest.actions.getWorkflowRun({
+              ...context.repo, run_id: run.id,
+            });
+            if (currentRun.status !== 'completed' || currentRun.run_attempt !== run.run_attempt) return;
+            const failed = run.conclusion === 'failure' || run.conclusion === 'timed_out';
+            const unavailable = process.env.REPORT_UNAVAILABLE === 'true';
+            // A successful run with neither a report nor a retrieval error might
+            // just be a skipped comparison (for example, a title edit).
+            if (!process.env.REPORT_DIR && !failed && !unavailable) return;
+
+            // Prefer GitHub's PR association. For fork runs without one, uniquely
+            // match the exact head and rule out PRs opened after the source run.
+            const {data: pulls} = await github.rest.pulls.list({
+              ...context.repo, state: 'open', base: 'main',
+              head: `${repository.owner.login}:${run.head_branch}`,
+            });
+            const matches = pulls.filter(pr =>
+              pr.head.repo?.id === repository.id && pr.head.sha === run.head_sha &&
+              (run.pull_requests?.length
+                ? run.pull_requests.some(associated => associated.number === pr.number)
+                : Date.parse(pr.created_at) <= Date.parse(run.created_at))
+            );
+            if (matches.length !== 1) return;
+            const pr = matches[0];
+
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = '<!-- nilaway-expected-failures -->';
+            const stamp = `<!-- run: ${run.run_number}/${run.run_attempt} -->`;
+            const link = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
+            const unavailableNotice = '\n\nThe comparison report could not be retrieved or verified.';
+            let summary = 'No valid comparison was available.';
+            let parsed = false;
+            let report = '';
+            if (process.env.REPORT_DIR) {
+              const files = fs.readdirSync(process.env.REPORT_DIR, {withFileTypes: true});
+              if (files.length === 1 && files[0].isFile()) {
+                const file = path.join(process.env.REPORT_DIR, files[0].name);
+                if (fs.statSync(file).size <= 60000) report = fs.readFileSync(file, 'utf8');
+              }
+            }
+
+            const snapshot = report.match(/^PR snapshot: base `([0-9a-f]{40})`, head `([0-9a-f]{40})`, merge `([0-9a-f]{40})`\.$/m);
+            const validSnapshot = Boolean(snapshot && snapshot[2] === pr.head.sha);
+
+            const header = '| Issue | Fixture | Expected sites: base → candidate | Verdict | Gained lines | Lost lines |';
+            const lines = report.trimEnd().split('\n');
+            const start = lines.indexOf(header);
+            if (validSnapshot && start >= 0 && lines[start + 1] === '| --- | --- | --- | --- | --- | --- |') {
+              // Accept only the harness's fixed table format. No arbitrary Markdown,
+              // links, mentions, or analyzer output from the artifact is posted.
+              const rows = lines.slice(start + 2).join('\n').split('\n\n')[0].split('\n');
+              const verdict = /^(Valid known failure|Invalid enrollment(; use an ordinary regression test)?|Mixed \(includes regression\)|Regression|Tracked reproduction now passes|Partial improvement|Stale \(already passing on base\)|Unchanged partial|Unchanged known failure|No verdict \((base|candidate): unexpected or duplicate finding on line -?\d{1,6}(; candidate: unexpected or duplicate finding on line -?\d{1,6})?\))$/;
+              const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (\d{1,2}\/\d{1,2} → \d{1,2}\/\d{1,2}|—) \| ([^|]+) \| (\d{1,6}(?:, \d{1,6})*)? \| (\d{1,6}(?:, \d{1,6})*)? \|$/;
+              const matches = rows.map(line => line.match(row));
+              if (rows.length <= 200 && matches.every(match => match && verdict.test(match[4]))) {
+                parsed = true;
+                const notable = matches.filter(([, , fixture, , status, gained, lost]) =>
+                  fixture || gained || lost || !/^(Unchanged|Stale)/.test(status)
+                );
+                const errors = notable.filter(([, , , , status]) => status.startsWith('No verdict')).length;
+                const unchanged = rows.length - notable.length;
+                const count = `${rows.length} tracked reproducer${rows.length === 1 ? '' : 's'}`;
+                summary = notable.length
+                  ? `${count}: ${notable.length - errors} changed, ${unchanged} unchanged${errors ? `, ${errors} without a verdict` : ''}.`
+                  : `No changes across ${count}.`;
+
+                const shown = notable.slice(0, 10).map(([, issue, fixture, sites, status]) => {
+                  const details = [sites === '—' ? '' : sites, fixture ? `${fixture.toLowerCase()} fixture` : ''].filter(Boolean);
+                  return `- [#${issue}](https://github.com/uber-go/nilaway/issues/${issue}): ${status}${details.length ? ` (${details.join('; ')})` : ''}`;
+                });
+                if (shown.length) summary += `\n\n${shown.join('\n')}`;
+                if (notable.length > shown.length) {
+                  summary += `\n\n${notable.length - shown.length} more in the full report.`;
+                }
+                if (matches.some(([, , fixture]) => fixture === 'Edited')) {
+                  summary += '\n\nEdits to tracked reproducers are not supported; the comparison used the frozen base fixtures.';
+                }
+              }
+            } else if (validSnapshot && lines.includes('No tracked reproducers; no comparison.')) {
+              parsed = true;
+              summary = 'No tracked reproducers; no comparison.';
+            }
+            if (unavailable) summary += unavailableNotice;
+            if (failed) summary += '\n\nThe comparison check failed or timed out. See the run for details.';
+            const body = `## Expected Failures\n${marker}\n${stamp}\n\n${summary}\n\nPR head: \`${run.head_sha.slice(0, 12)}\` · [View full report in Actions](${link})`;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: pr.number, per_page: 100,
+            });
+            const existing = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(`## Expected Failures\n${marker}\n`));
+            if (existing) {
+              const prior = existing.body.match(/^<!-- run: (\d+)\/(\d+) -->$/m);
+              const equalStamp = Boolean(prior && +prior[1] === run.run_number && +prior[2] === run.run_attempt);
+              const repairFallback = equalStamp && parsed && !unavailable && existing.body.includes(unavailableNotice);
+              if (prior && (+prior[1] > run.run_number || (+prior[1] === run.run_number && +prior[2] > run.run_attempt) || (equalStamp && !repairFallback))) return;
+              await github.rest.issues.updateComment({...context.repo, comment_id: existing.id, body});
+            } else {
+              await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
+            }
