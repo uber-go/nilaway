@@ -151,7 +151,7 @@ func parseFixture(id string, source []byte) (fixture, error) {
 			text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
 			if strings.HasPrefix(c.Text, "//line ") || strings.Contains(c.Text, "/*line ") ||
 				strings.HasPrefix(text, "go:build") || strings.HasPrefix(text, "+build") ||
-				strings.HasPrefix(text, "nolint") {
+				strings.HasPrefix(strings.TrimLeft(c.Text, "/ "), "nolint") {
 				return fixture{}, fmt.Errorf("build constraints, line directives, and nolint directives are not supported")
 			}
 
