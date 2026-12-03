@@ -27,8 +27,8 @@ func nestedMap() {
 
 // The loop bound is the same unchanged slice length used by the slice expression.
 // https://github.com/uber-go/nilaway/issues/256#issuecomment-2163887667
-func loopPrefix() {
-	var s []int
+// nilable(s)
+func loopPrefix(s []int) {
 	n := len(s)
 	for i := 0; i < n; i++ {
 		_ = s[0:i] // xfail:fp
