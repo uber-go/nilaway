@@ -61,7 +61,7 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             const repository = run.head_repository;
-            if (run.path !== '.github/workflows/expected-failures.yml' || !repository?.owner?.login) return;
+            if (run.path !== '.github/workflows/expected-failures.yml' || !repository?.owner?.login || !run.head_branch) return;
 
             // A superseded completion can arrive after the same run has been retried.
             const {data: currentRun} = await github.rest.actions.getWorkflowRun({
@@ -105,17 +105,17 @@ jobs:
             }
 
             const snapshot = report.match(/^PR snapshot: base `([0-9a-f]{40})`, head `([0-9a-f]{40})`, merge `([0-9a-f]{40})`\.$/m);
-            if (snapshot && snapshot[2] !== pr.head.sha) return;
+            const validSnapshot = Boolean(snapshot && snapshot[2] === pr.head.sha);
 
             const header = '| Issue | Fixture | Expected sites: base → candidate | Verdict | Gained lines | Lost lines |';
             const lines = report.trimEnd().split('\n');
             const start = lines.indexOf(header);
-            if (snapshot && start >= 0 && lines[start + 1] === '| --- | --- | --- | --- | --- | --- |') {
+            if (validSnapshot && start >= 0 && lines[start + 1] === '| --- | --- | --- | --- | --- | --- |') {
               // Accept only the harness's fixed table format. No arbitrary Markdown,
               // links, mentions, or analyzer output from the artifact is posted.
               const rows = lines.slice(start + 2).join('\n').split('\n\n')[0].split('\n');
-              const verdict = /^(Valid known failure|Invalid enrollment(; use an ordinary regression test)?|Mixed \(includes regression\)|Regression|Tracked reproduction now passes|Partial improvement|Stale \(already passing on base\)|Unchanged partial|Unchanged known failure|No verdict \((base|candidate): unexpected or duplicate finding on line -?\d+(; candidate: unexpected or duplicate finding on line -?\d+)?\))$/;
-              const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (\d+\/\d+ → \d+\/\d+|—) \| ([^|]+) \| (\d+(?:, \d+)*)? \| (\d+(?:, \d+)*)? \|$/;
+              const verdict = /^(Valid known failure|Invalid enrollment(; use an ordinary regression test)?|Mixed \(includes regression\)|Regression|Tracked reproduction now passes|Partial improvement|Stale \(already passing on base\)|Unchanged partial|Unchanged known failure|No verdict \((base|candidate): unexpected or duplicate finding on line -?\d{1,6}(; candidate: unexpected or duplicate finding on line -?\d{1,6})?\))$/;
+              const row = /^\| \[#([1-9]\d{0,8})\]\(https:\/\/github\.com\/uber-go\/nilaway\/issues\/\1\) \| (New|Edited|Removed)? \| (\d{1,2}\/\d{1,2} → \d{1,2}\/\d{1,2}|—) \| ([^|]+) \| (\d{1,6}(?:, \d{1,6})*)? \| (\d{1,6}(?:, \d{1,6})*)? \|$/;
               const matches = rows.map(line => line.match(row));
               if (rows.length <= 200 && matches.every(match => match && verdict.test(match[4]))) {
                 const notable = matches.filter(([, , fixture, , status, gained, lost]) =>
@@ -136,8 +136,11 @@ jobs:
                 if (notable.length > shown.length) {
                   summary += `\n\n${notable.length - shown.length} more in the full report.`;
                 }
+                if (matches.some(([, , fixture]) => fixture === 'Edited')) {
+                  summary += '\n\nEdits to tracked reproducers are not supported; the comparison used the frozen base fixtures.';
+                }
               }
-            } else if (snapshot && lines.includes('No tracked reproducers; no comparison.')) {
+            } else if (validSnapshot && lines.includes('No tracked reproducers; no comparison.')) {
               summary = 'No tracked reproducers; no comparison.';
             }
             if (unavailable) summary += '\n\nThe comparison report could not be retrieved or verified.';

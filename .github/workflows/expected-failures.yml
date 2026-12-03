@@ -34,13 +34,13 @@ jobs:
         id: compare
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
           GOTOOLCHAIN: local
           GOWORK: off
         run: |
           report="$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
+          BASE_SHA=""
           no_comparison() {
             {
               if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -49,8 +49,14 @@ jobs:
               printf '**No comparison:** %s\n' "$1"
             } | tee -a "$GITHUB_STEP_SUMMARY" "$report"
           }
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            no_comparison 'the PR snapshot is missing a full base, head, or merge SHA.'
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            no_comparison 'the PR snapshot is missing a full head or merge SHA.'
+            exit 1
+          fi
+          parents="$(git -c log.showSignature=false show -s --format=%P "$MERGE_SHA" 2>/dev/null || true)"
+          read -r BASE_SHA merge_head extra <<< "$parents"
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$merge_head" != "$HEAD_SHA" || -n "$extra" ]]; then
+            no_comparison 'the PR merge snapshot does not match the PR head.'
             exit 1
           fi
           if ! git switch --detach "$BASE_SHA"; then
