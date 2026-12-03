@@ -150,16 +150,17 @@ func parseFixture(id string, source []byte) (fixture, error) {
 		for _, c := range group.List {
 			text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
 			if strings.HasPrefix(c.Text, "//line ") || strings.Contains(c.Text, "/*line ") ||
-				strings.HasPrefix(text, "go:build") || strings.HasPrefix(text, "+build") {
-				return fixture{}, fmt.Errorf("build constraints and line directives are not supported")
+				strings.HasPrefix(text, "go:build") || strings.HasPrefix(text, "+build") ||
+				strings.HasPrefix(text, "nolint") {
+				return fixture{}, fmt.Errorf("build constraints, line directives, and nolint directives are not supported")
 			}
 
-			if !strings.HasPrefix(text, "xfail:") {
+			if !strings.Contains(c.Text, "xfail:") {
 				continue
 			}
 
 			pos := fset.PositionFor(c.Pos(), false)
-			if !codeLines[pos.Line] || (text != "xfail:fn" && text != "xfail:fp") {
+			if !strings.HasPrefix(c.Text, "//") || !codeLines[pos.Line] || (text != "xfail:fn" && text != "xfail:fp") {
 				return fixture{}, fmt.Errorf("invalid xfail marker on line %d", pos.Line)
 			}
 
