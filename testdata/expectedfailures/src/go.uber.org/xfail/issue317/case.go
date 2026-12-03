@@ -15,22 +15,14 @@
 package issue317
 
 // https://github.com/uber-go/nilaway/issues/317
-// The range-over-function iterator yields a nil pointer on its second iteration.
+// The range-over-function iterator yields a nil pointer.
 // https://github.com/uber-go/nilaway/issues/317#issuecomment-5635216273
-type seq func(func(*int) bool)
-
-func values(s []*int) seq {
-	return func(yield func(*int) bool) {
-		for i := 0; i < len(s); i++ {
-			if !yield(s[i]) {
-				break
-			}
-		}
-	}
+func yieldNil(yield func(*int) bool) {
+	yield(nil)
 }
 
 func rangeOverFunction() {
-	for p := range values([]*int{new(int), nil}) {
+	for p := range yieldNil {
 		_ = *p // xfail:fn
 	}
 }

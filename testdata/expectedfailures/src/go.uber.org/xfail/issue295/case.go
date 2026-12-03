@@ -20,10 +20,9 @@ type failure struct{}
 
 func (failure) Error() string { return "failure" }
 
-func switchAssignment() {
+func switchAssignment(mode int) {
 	var p *string
 	var err error
-	mode := 1
 	switch mode {
 	case 1:
 		value := "one"
@@ -37,10 +36,9 @@ func switchAssignment() {
 	_ = *p // xfail:fp
 }
 
-func branchAssignment() {
+func branchAssignment(mode int) {
 	var p *string
 	var err error
-	mode := 1
 	if mode == 1 {
 		value := "one"
 		p = &value

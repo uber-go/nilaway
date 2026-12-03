@@ -25,5 +25,7 @@ func (implementation) value(p *int) *int { return p }
 
 func nestedLiteral() {
 	values := [][]identity{{&implementation{}}}
-	_ = *values[0][0].value(nil) // xfail:fn
+	impl := values[0][0]
+	res := impl.value(nil)
+	_ = *res // xfail:fn
 }
