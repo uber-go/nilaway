@@ -15,7 +15,7 @@
 package expectedfailures
 
 import (
-	"fmt"
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -45,6 +45,7 @@ func TestCommentWorkflowParsesReportFormat(t *testing.T) {
 
 	snapshotRE := regexp.MustCompile("(?m)" + jsToRE2(extract(`report\.match\(/([^\n]+)/m\)`)))
 	header := extract(`const header = '([^']+)';`)
+	separator := extract(`lines\[start \+ 1\] === '([^']+)'`)
 	verdictRE := regexp.MustCompile(jsToRE2(extract(`const verdict = /([^\n]+)/;`)))
 	rowExpr := jsToRE2(extract(`const row = /([^\n]+)/;`))
 	// Go's RE2 lacks backreferences; expand \1 and assert equality on the matched groups below.
@@ -52,8 +53,9 @@ func TestCommentWorkflowParsesReportFormat(t *testing.T) {
 	rowRE := regexp.MustCompile(strings.Replace(rowExpr, `\1`, `([1-9]\d{0,8})`, 1))
 
 	sha := strings.Repeat("a", 40)
-	snapshotLine := fmt.Sprintf("PR snapshot: base `%s`, head `%s`, merge `%s`.\n", sha, sha, sha)
-	require.Regexp(t, snapshotRE, snapshotLine)
+	var prOut bytes.Buffer
+	_, _ = Run(t.Context(), t.TempDir(), sha, sha, sha, true, &prOut)
+	require.Regexp(t, snapshotRE, prOut.String())
 	require.Contains(t, workflow, "No tracked reproducers; no comparison.")
 
 	f, err := parseFixture("issue7", []byte(validFixture))
@@ -116,7 +118,7 @@ func TestCommentWorkflowParsesReportFormat(t *testing.T) {
 	lines := strings.Split(strings.TrimRight(summary, "\n"), "\n")
 	require.GreaterOrEqual(t, len(lines), 3)
 	require.Equal(t, header, lines[0])
-	require.Equal(t, "| --- | --- | --- | --- | --- | --- |", lines[1])
+	require.Equal(t, separator, lines[1])
 
 	tableBody := strings.SplitN(strings.Join(lines[2:], "\n"), "\n\n", 2)[0]
 	rows := strings.Split(tableBody, "\n")
