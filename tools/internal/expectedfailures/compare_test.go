@@ -44,6 +44,7 @@ func TestParseFixture(t *testing.T) {
 		{"line directive", "//line fake.go:6\n" + validFixture, "line directives"},
 		{"build tag", "//go:build linux\n\n" + validFixture, "build constraints"},
 		{"nolint directive", strings.Replace(validFixture, "xfail:fn", "nolint:nilaway", 1), "nolint"},
+		{"slash-prefixed nolint directive", "///nolint:nilaway\n" + validFixture, "nolint"},
 		{"triple slash marker", strings.Replace(validFixture, "// xfail:fn", "/// xfail:fn", 1), "invalid xfail marker"},
 		{"block comment marker", strings.Replace(validFixture, "// xfail:fn", "/* xfail:fn */", 1), "invalid xfail marker"},
 	} {
