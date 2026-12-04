@@ -89,3 +89,20 @@ func testRecvPromoted() {
 	v := w.foo()
 	_ = *v // want "result 0 of `foo\\(\\)`.* dereferenced"
 }
+
+// A pointer calling a value method passes the value it points to, not the pointer, so the contract
+// is not applied: `p` is nonnil here, but `*p` is a nil slice, and so is the result.
+type myInts []int
+
+func (s myInts) same() myInts {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func testValueRecvViaPtr() {
+	p := new(myInts)
+	v := p.same()
+	_ = v[0] // want "result 0 of `same\\(\\)`"
+}

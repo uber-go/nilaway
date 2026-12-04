@@ -70,7 +70,7 @@ func (r *RootAssertionNode) hasCallSiteContract(funcObj *types.Func, call *ast.C
 	if funcObj.Signature().Params().Len() > 0 {
 		return true
 	}
-	_, ok := ContractRecvExpr(r.Pass().TypesInfo, call, funcObj)
+	_, _, ok := r.contractRecvAtCall(call)
 	return ok
 }
 
@@ -96,6 +96,12 @@ func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func)
 	}
 	switch selection.Kind() {
 	case types.MethodVal:
+		// A pointer calling a value method is dereferenced before the call. The receiver is then
+		// `*sel.X`, which has no expression of its own, so leave the call to the selector path,
+		// which checks that dereference.
+		if _, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer); selection.Indirect() && !ptrRecv {
+			return nil, false
+		}
 		return sel.X, true
 	case types.MethodExpr:
 		if len(call.Args) == 1 {
@@ -114,6 +120,12 @@ func (r *RootAssertionNode) contractRecvAtCall(call *ast.CallExpr) (ast.Expr, *t
 	}
 	funcObj, ok := r.ObjectOf(ident).(*types.Func)
 	if !ok || !r.HasContract(funcObj) {
+		return nil, nil, false
+	}
+	// The flow from the receiver to the result of a method is duplicated to its call sites only
+	// for methods analyzed in this package (see duplicateFullTriggersFromContractedFunctionsToCallers),
+	// so a method imported from another package keeps its shared receiver and return sites.
+	if funcObj.Pkg() != r.Pass().Pkg {
 		return nil, nil, false
 	}
 	recv, ok := ContractRecvExpr(r.Pass().TypesInfo, call, funcObj)
