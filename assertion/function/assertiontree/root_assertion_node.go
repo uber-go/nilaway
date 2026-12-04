@@ -61,6 +61,80 @@ func (r *RootAssertionNode) HasContract(funcObj *types.Func) bool {
 	return ok
 }
 
+// hasCallSiteContract returns if the given call to funcObj applies the contracts of funcObj, i.e.,
+// whether the call uses call-site annotation sites for the contract input and the results.
+func (r *RootAssertionNode) hasCallSiteContract(funcObj *types.Func, call *ast.CallExpr) bool {
+	if !r.HasContract(funcObj) {
+		return false
+	}
+	if funcObj.Signature().Params().Len() > 0 {
+		return true
+	}
+	_, _, ok := r.contractRecvAtCall(call)
+	return ok
+}
+
+// ContractRecvExpr returns the expression passed as the receiver in the given call to funcObj, a
+// method without declared parameters whose contract is therefore about its receiver (see
+// functioncontracts.contractParam). For example, it returns `x` for `x.foo()` (including an
+// addressable value `x` that is implicitly passed as `&x`) and for `(*T).foo(x)`. It returns false
+// if funcObj is not such a method, or if the receiver is not a single expression at the call site,
+// e.g., for a method promoted from an embedded field, where the receiver is the embedded field
+// rather than `x`.
+func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func) (ast.Expr, bool) {
+	sig := funcObj.Signature()
+	if sig.Recv() == nil || sig.Params().Len() != 0 {
+		return nil, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	selection, ok := info.Selections[sel]
+	if !ok || len(selection.Index()) != 1 {
+		return nil, false
+	}
+	switch selection.Kind() {
+	case types.MethodVal:
+		// A pointer calling a value method is dereferenced before the call. The receiver is then
+		// `*sel.X`, which has no expression of its own, so leave the call to the selector path,
+		// which checks that dereference.
+		if _, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer); selection.Indirect() && !ptrRecv {
+			return nil, false
+		}
+		return sel.X, true
+	case types.MethodExpr:
+		if len(call.Args) == 1 {
+			return call.Args[0], true
+		}
+	}
+	return nil, false
+}
+
+// contractRecvAtCall returns the receiver expression and the called method, and true, if the given
+// call applies the contracts of a method whose contract is about its receiver.
+func (r *RootAssertionNode) contractRecvAtCall(call *ast.CallExpr) (ast.Expr, *types.Func, bool) {
+	ident := asthelper.FuncIdentFromCallExpr(call)
+	if ident == nil {
+		return nil, nil, false
+	}
+	funcObj, ok := r.ObjectOf(ident).(*types.Func)
+	if !ok || !r.HasContract(funcObj) {
+		return nil, nil, false
+	}
+	// The flow from the receiver to the result of a method is duplicated to its call sites only
+	// for methods analyzed in this package (see duplicateFullTriggersFromContractedFunctionsToCallers),
+	// so a method imported from another package keeps its shared receiver and return sites.
+	if funcObj.Pkg() != r.Pass().Pkg {
+		return nil, nil, false
+	}
+	recv, ok := ContractRecvExpr(r.Pass().TypesInfo, call, funcObj)
+	if !ok {
+		return nil, nil, false
+	}
+	return recv, funcObj, true
+}
+
 // MinimalString for a RootAssertionNode returns a minimal string representation of that root node
 func (r *RootAssertionNode) MinimalString() string {
 	return fmt.Sprintf("root<func: %s>", r.functionContext.funcDecl.Name)
@@ -626,7 +700,26 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 
 		r.AddComputation(expr.X)
 	case *ast.CallExpr:
-		r.AddComputation(expr.Fun)
+		if recv, recvFunc, ok := r.contractRecvAtCall(expr); ok {
+			// This is a call to a method whose contract is about its receiver. Similar to the
+			// arguments of a function with contracts, the receiver is consumed at a new receiver
+			// site at every call site. In particular, an addressable value `x` calling a pointer
+			// method is implicitly passed as `&x` here, which is never nil.
+			r.AddConsumption(&annotation.ConsumeTrigger{
+				Annotation: &annotation.RecvPass{
+					TriggerIfNonNil: &annotation.TriggerIfNonNil{
+						Ann: &annotation.CallSiteRecvAnnotationKey{
+							FuncDecl: recvFunc,
+							Location: r.LocationOf(recv),
+						},
+					}},
+				Expr:   recv,
+				Guards: guard.NoGuards(),
+			})
+			r.AddComputation(recv)
+		} else {
+			r.AddComputation(expr.Fun)
+		}
 		exprArgs := r.funcArgsFromCallExpr(expr)
 		var consumeArg func(int, ast.Expr)
 		consumeArgNoop := func(int, ast.Expr) {}

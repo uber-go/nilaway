@@ -25,3 +25,10 @@ func giveNonnil() {
 	r := upstream.NonnilToNonnil(new(int))
 	print(*r)
 }
+
+// A receiver contract imported from upstream must not hide the nil that the method returns.
+func giveNilRecv() {
+	var t *upstream.T
+	r := t.Self()
+	print(*r) // want "result 0 of `Self.*` dereferenced"
+}

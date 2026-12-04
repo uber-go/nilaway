@@ -21,3 +21,14 @@ func NonnilToNonnil(v *int) *int {
 	}
 	return nil
 }
+
+// T has a method whose inferred contract is about its receiver.
+type T int
+
+// Self returns nil only for a nil receiver.
+func (t *T) Self() *T {
+	if t == nil {
+		return nil
+	}
+	return t
+}
