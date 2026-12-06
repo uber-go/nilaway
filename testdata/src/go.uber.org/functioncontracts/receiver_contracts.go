@@ -106,3 +106,9 @@ func testValueRecvViaPtr() {
 	v := p.same()
 	_ = v[0] // want "result 0 of `same\\(\\)`"
 }
+
+func testValueRecvViaPtrMethodExpr() {
+	p := new(myInts)
+	v := (*myInts).same(p)
+	_ = v[0] // want "result 0 of `same\\(\\)`"
+}

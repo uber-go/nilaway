@@ -94,16 +94,21 @@ func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func)
 	if !ok || len(selection.Index()) != 1 {
 		return nil, false
 	}
+	_, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer)
 	switch selection.Kind() {
 	case types.MethodVal:
 		// A pointer calling a value method is dereferenced before the call. The receiver is then
 		// `*sel.X`, which has no expression of its own, so leave the call to the selector path,
 		// which checks that dereference.
-		if _, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer); selection.Indirect() && !ptrRecv {
+		if selection.Indirect() && !ptrRecv {
 			return nil, false
 		}
 		return sel.X, true
 	case types.MethodExpr:
+		// Likewise, `(*T).m(p)` for a value method m passes `*p` as the receiver, not `p`.
+		if _, ptrExpr := selection.Recv().Underlying().(*types.Pointer); ptrExpr && !ptrRecv {
+			return nil, false
+		}
 		if len(call.Args) == 1 {
 			return call.Args[0], true
 		}
