@@ -176,50 +176,7 @@ func (a *Affiliation) computeTriggersForCastingSites(pass *analysishelper.Enhanc
 					}
 
 				case *ast.CompositeLit:
-					switch nodeType := node.Type.(type) {
-					case *ast.ArrayType:
-						// A slice (or array) declared of type interface, and initialized with a struct
-						// e.g., _ = []I{&S{}}
-						// TODO: currently, nested composite literal for ArrayType is not supported (e.g., _ = [][]I{{&A1{}}}).
-						//  Tracked in issue #46.
-						lhsType := pass.TypesInfo.TypeOf(nodeType.Elt)
-						for _, elt := range node.Elts {
-							a.appendTypeToTypeTriggers(lhsType, pass.TypesInfo.TypeOf(elt), upstreamCache, currentCache)
-						}
-					case *ast.MapType:
-						// Key, value, or both of a map declared of type interface, and initialized with a struct
-						// e.g., _ = map[int]I{0: &S{}}
-						keyType := pass.TypesInfo.TypeOf(nodeType.Key)
-						valueType := pass.TypesInfo.TypeOf(nodeType.Value)
-						for _, elt := range node.Elts {
-							if kv, ok := elt.(*ast.KeyValueExpr); ok {
-								a.appendTypeToTypeTriggers(keyType, pass.TypesInfo.TypeOf(kv.Key), upstreamCache, currentCache)
-								a.appendTypeToTypeTriggers(valueType, pass.TypesInfo.TypeOf(kv.Value), upstreamCache, currentCache)
-							}
-						}
-					case *ast.Ident:
-						// A struct field (embedded or explicit) declared of type interface, and initialized with a struct
-						// e.g., var i I = S{t:&T{}}, where `type S struct { t J }`. (Here I and J are interfaces,
-						// and S and T are structs implementing them, respectively.)
-						// Similarly, embedding is also supported. E.g., var i I = &S{&T{}}, where `type S struct { J }`.
-						for i, elt := range node.Elts {
-							var lhsType, rhsType types.Type
-							if kv, ok := elt.(*ast.KeyValueExpr); ok {
-								// In this case the initialization is key-value based. E.g. s = &S{t: &T{}}
-								lhsType = pass.TypesInfo.TypeOf(kv.Key)
-								rhsType = pass.TypesInfo.TypeOf(kv.Value)
-							} else {
-								// In this case the initialization is serial. E.g. s = &S{&T{}}
-								if sObj := typeshelper.AsDeeplyStruct(pass.TypesInfo.TypeOf(node)); sObj != nil {
-									lhsType = sObj.Field(i).Type()
-									rhsType = pass.TypesInfo.TypeOf(elt)
-								}
-							}
-							if lhsType != nil && rhsType != nil {
-								a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-							}
-						}
-					}
+					a.computeTriggersForCompositeLit(pass, node, upstreamCache, currentCache)
 				case *ast.FuncLit:
 					// TODO: Nilability analysis support for anonymous functions is currently not
 					//       implemented (tracked in issue #52), so here we completely skip
@@ -229,6 +186,78 @@ func (a *Affiliation) computeTriggersForCastingSites(pass *analysishelper.Enhanc
 				return true
 			})
 		}
+	}
+}
+
+// computeTriggersForCompositeLit computes the triggers for the implicit casts that happen when a
+// composite literal is initialized with concrete values for interface-typed elements, keys, values,
+// or fields.
+//
+// We switch on the type checker's resolved type of the literal instead of its syntactic type
+// (`lit.Type`) because the syntactic type can be missing or uninformative:
+//   - inner literals of nested composite literals have their types elided, so `lit.Type` is nil
+//     (e.g., `[][]I{{&S{}}}`, `[2][1]I{{&S{}}}`, `map[K][]I{k: {&S{}}}`, `[]T{{f: &S{}}}`, and
+//     `[]*T{{f: &S{}}}`, where the latter's inner literal is implicitly `&T{...}`);
+//   - named types are an *ast.Ident regardless of their underlying type (e.g., `type L []I; L{&S{}}`).
+//
+// Nested literals need no recursion here: ast.Inspect visits each inner literal separately, and
+// the type checker records the (elided) type for each of them.
+func (a *Affiliation) computeTriggersForCompositeLit(pass *analysishelper.EnhancedPass, lit *ast.CompositeLit, upstreamCache, currentCache *orderedmap.OrderedMap[Pair, bool]) {
+	litType := pass.TypesInfo.TypeOf(lit)
+	if litType == nil {
+		return
+	}
+
+	// The type of an elided `&T{...}` literal (e.g., the inner literal of `[]*T{{...}}`) is
+	// recorded as `*T`, so we unwrap the pointer before inspecting the underlying type.
+	switch t := typeshelper.UnwrapPtr(types.Unalias(litType)).Underlying().(type) {
+	case *types.Slice:
+		// A slice declared of type interface, and initialized with a struct
+		// e.g., _ = []I{&S{}}, _ = [][]I{{&S{}}}, or with explicit indices _ = []I{0: &S{}}
+		a.computeTriggersForElements(pass, lit, t.Elem(), upstreamCache, currentCache)
+	case *types.Array:
+		// An array declared of type interface, and initialized with a struct
+		// e.g., _ = [1]I{&S{}}, _ = [2][1]I{{&S{}}}, or with explicit indices _ = [1]I{0: &S{}}
+		a.computeTriggersForElements(pass, lit, t.Elem(), upstreamCache, currentCache)
+	case *types.Map:
+		// Key, value, or both of a map declared of type interface, and initialized with a struct
+		// e.g., _ = map[int]I{0: &S{}}
+		for _, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				a.appendTypeToTypeTriggers(t.Key(), pass.TypesInfo.TypeOf(kv.Key), upstreamCache, currentCache)
+				a.appendTypeToTypeTriggers(t.Elem(), pass.TypesInfo.TypeOf(kv.Value), upstreamCache, currentCache)
+			}
+		}
+	case *types.Struct:
+		// A struct field (embedded or explicit) declared of type interface, and initialized with a struct
+		// e.g., var i I = S{t:&T{}}, where `type S struct { t J }`. (Here I and J are interfaces,
+		// and S and T are structs implementing them, respectively.)
+		// Similarly, embedding is also supported. E.g., var i I = &S{&T{}}, where `type S struct { J }`.
+		for i, elt := range lit.Elts {
+			var lhsType, rhsType types.Type
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				// In this case the initialization is key-value based. E.g. s = &S{t: &T{}}
+				lhsType = pass.TypesInfo.TypeOf(kv.Key)
+				rhsType = pass.TypesInfo.TypeOf(kv.Value)
+			} else if i < t.NumFields() {
+				// In this case the initialization is serial. E.g. s = &S{&T{}}
+				lhsType = t.Field(i).Type()
+				rhsType = pass.TypesInfo.TypeOf(elt)
+			}
+			a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+		}
+	}
+}
+
+// computeTriggersForElements computes the triggers for the elements of a slice or array composite
+// literal `lit`, whose element type is `elemType`.
+func (a *Affiliation) computeTriggersForElements(pass *analysishelper.EnhancedPass, lit *ast.CompositeLit, elemType types.Type, upstreamCache, currentCache *orderedmap.OrderedMap[Pair, bool]) {
+	for _, elt := range lit.Elts {
+		// Elements can be keyed by their index, in which case the value is the element.
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			elt = kv.Value
+		}
+		a.appendTypeToTypeTriggers(elemType, pass.TypesInfo.TypeOf(elt), upstreamCache, currentCache)
 	}
 }
 
