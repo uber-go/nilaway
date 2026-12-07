@@ -56,6 +56,16 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 		return &annotation.ProduceTriggerNever{}
 	}
 
+	// For a call to a method whose contract is about its receiver (e.g., `x.foo()`, which is
+	// tracked here since it has no arguments), the result flows from a new return site at the call
+	// site, same as in getFuncReturnProducers.
+	if root := f.Root(); root != nil && f.call != nil &&
+		f.decl.Signature().Params().Len() == 0 && root.hasCallSiteContract(f.decl, f.call) {
+		return &annotation.FuncReturn{
+			TriggerIfNilable: &annotation.TriggerIfNilable{
+				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.CallSiteLocationOf(f.call))}}
+	}
+
 	if f.decl.Type().(*types.Signature).Recv() != nil {
 		return &annotation.MethodReturn{
 			TriggerIfNilable: &annotation.TriggerIfNilable{

@@ -321,10 +321,16 @@ func duplicateFullTriggersFromContractedFunctionsToCallers(
 		}
 		calls := callsByCtrtFunc[ctrtFunc]
 		for _, trigger := range r.triggers {
-			// If the full trigger has a FuncParam producer or a UseAsReturn consumer, then create
-			// a duplicated (possibly controlled) full trigger from it and add the created full
+			// If the full trigger has a FuncParam producer (or a MethodRecv producer, for a method
+			// whose contract is about its receiver) or a UseAsReturn consumer, then create a
+			// duplicated (possibly controlled) full trigger from it and add the created full
 			// trigger to every caller.
-			_, isParamProducer := trigger.Producer.Annotation.(*annotation.FuncParam)
+			var isParamProducer bool
+			if ctrtFunc.Signature().Params().Len() == 0 {
+				_, isParamProducer = trigger.Producer.Annotation.(*annotation.MethodRecv)
+			} else {
+				_, isParamProducer = trigger.Producer.Annotation.(*annotation.FuncParam)
+			}
 			_, isReturnConsumer := trigger.Consumer.Annotation.(*annotation.UseAsReturn)
 			if !isParamProducer && !isReturnConsumer {
 				// No need to duplicate the full trigger
@@ -366,9 +372,19 @@ func duplicateFullTrigger(
 	isParamProducer bool,
 	isReturnConsumer bool,
 ) annotation.FullTrigger {
+	// The locations below must match the ones used by the assertion tree for the call-site sites
+	// (see RootAssertionNode.CallSiteLocationOf). The calls in a chain such as `x.f().g().f()` all
+	// start at the same position, so a call is identified by its left parenthesis.
+	callLoc := pass.PosToLocation(callExpr.Lparen)
+
+	// For a method whose contract is about its receiver, the receiver is the contract input, and
+	// its call-site site is identified by the call. Otherwise, the input is the argument.
 	// TODO: what if we have more than one parameter, planned in future revisions
-	argExpr := callExpr.Args[0]
-	argLoc := pass.PosToLocation(argExpr.Pos())
+	_, isRecvContract := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, callee)
+	argLoc := callLoc
+	if !isRecvContract {
+		argLoc = pass.PosToLocation(callExpr.Args[0].Pos())
+	}
 
 	// Create the duplicated full trigger
 	// TODO: we just copy the pointer for producer and consumer because I don't see a problem when
@@ -386,14 +402,20 @@ func duplicateFullTrigger(
 		Controller: nil,
 	}
 	if isParamProducer {
-		dupTrigger.Producer = annotation.DuplicateParamProducer(trigger.Producer, argLoc)
+		if isRecvContract {
+			dupTrigger.Producer = annotation.DuplicateRecvProducer(trigger.Producer, argLoc)
+		} else {
+			dupTrigger.Producer = annotation.DuplicateParamProducer(trigger.Producer, argLoc)
+		}
 	}
 	if isReturnConsumer {
-		retLoc := pass.PosToLocation(callExpr.Pos())
-		dupTrigger.Consumer = annotation.DuplicateReturnConsumer(trigger.Consumer, retLoc)
+		dupTrigger.Consumer = annotation.DuplicateReturnConsumer(trigger.Consumer, callLoc)
 		// Set up the site that controls the controlled full trigger to be created
-		c := annotation.NewCallSiteParamKey(callee, 0, argLoc)
-		dupTrigger.Controller = c
+		if isRecvContract {
+			dupTrigger.Controller = &annotation.CallSiteRecvAnnotationKey{FuncDecl: callee, Location: argLoc}
+		} else {
+			dupTrigger.Controller = annotation.NewCallSiteParamKey(callee, 0, argLoc)
+		}
 	}
 
 	return dupTrigger
@@ -428,25 +450,21 @@ func findCallsToContractedFunctions(
 		//  want to support multiple contracts or contracts with multiple/other values not only we
 		//  should update here, but we should also make changes to other parts of duplicating
 		//  triggers.
-		if !hasOnlyNonNilToNonNilContract(functionContracts, funcObj) {
+		if !functionContracts.HasOnlyNonNilToNonNil(funcObj) {
 			return true
+		}
+		// A function without declared parameters can only have a contract about its receiver,
+		// which applies only if the receiver is a single expression at this call site (see
+		// assertiontree.ContractRecvExpr).
+		if funcObj.Signature().Params().Len() == 0 {
+			if _, ok := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, funcObj); !ok {
+				return true
+			}
 		}
 		calls[funcObj] = append(calls[funcObj], callExpr)
 		return true
 	})
 	return calls
-}
-
-// hasOnlyNonNilToNonNilContract returns whether the given function has only one contract that is
-// nonnil->nonnil.
-func hasOnlyNonNilToNonNilContract(funcContracts functioncontracts.Map, funcObj *types.Func) bool {
-	contracts, ok := funcContracts[funcObj]
-	if !ok || len(contracts) != 1 {
-		return false
-	}
-	ctr := contracts[0]
-	return len(ctr.Ins) == 1 && ctr.Ins[0] == functioncontracts.NonNil &&
-		len(ctr.Outs) == 1 && ctr.Outs[0] == functioncontracts.NonNil
 }
 
 // analyzeFunc analyzes a given function declaration and emit generated triggers, or an error if

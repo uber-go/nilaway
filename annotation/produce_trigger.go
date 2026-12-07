@@ -441,6 +441,21 @@ func DuplicateParamProducer(t *ProduceTrigger, location token.Position) *Produce
 	}
 }
 
+// DuplicateRecvProducer duplicates a given produce trigger, assuming the given produce trigger
+// is of MethodRecv, with the receiver site replaced by the call-site receiver site.
+func DuplicateRecvProducer(t *ProduceTrigger, location token.Position) *ProduceTrigger {
+	recv := t.Annotation.(*MethodRecv)
+	key := recv.Ann.(*RecvAnnotationKey)
+	return &ProduceTrigger{
+		Annotation: &MethodRecv{
+			TriggerIfNilable: &TriggerIfNilable{
+				Ann: &CallSiteRecvAnnotationKey{FuncDecl: key.FuncDecl, Location: location}},
+			VarDecl: recv.VarDecl,
+		},
+		Expr: t.Expr,
+	}
+}
+
 // FuncParam is used when a value is determined to flow from a function parameter. This consumer
 // trigger can be used on top of two different sites: ParamAnnotationKey &
 // CallSiteParamAnnotationKey. ParamAnnotationKey is the parameter site in the function

@@ -563,6 +563,38 @@ func (pf *ParamFieldAnnotationKey) String() string {
 
 }
 
+// CallSiteRecvAnnotationKey is similar to RecvAnnotationKey, but it represents the site in the
+// caller where the receiver is passed to the called method. For the same method, there is only one
+// distinct RecvAnnotationKey but there is a new CallSiteRecvAnnotationKey for every call of the
+// method. It is used for methods whose contract is about their receiver (see
+// functioncontracts.contractParam).
+type CallSiteRecvAnnotationKey struct {
+	FuncDecl *types.Func
+	Location token.Position
+}
+
+// Object returns the types.Object that this annotation can best be interpreted as annotating.
+func (rk *CallSiteRecvAnnotationKey) Object() types.Object {
+	return rk.FuncDecl
+}
+
+// equals returns true if the passed key is equal to this key
+func (rk *CallSiteRecvAnnotationKey) equals(other Key) bool {
+	if other, ok := other.(*CallSiteRecvAnnotationKey); ok {
+		return *rk == *other
+	}
+	return false
+}
+
+func (rk *CallSiteRecvAnnotationKey) copy() Key {
+	copyKey := *rk
+	return &copyKey
+}
+
+func (rk *CallSiteRecvAnnotationKey) String() string {
+	return fmt.Sprintf("Receiver of Method %s at Location %s", rk.FuncDecl.Name(), rk.Location.String())
+}
+
 // RecvAnnotationKey identifies a method receiver annotation site.
 type RecvAnnotationKey struct {
 	FuncDecl *types.Func

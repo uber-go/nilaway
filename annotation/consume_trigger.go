@@ -913,9 +913,17 @@ func (a *RecvPass) Copy() ConsumingAnnotationTrigger {
 
 // Repr returns this RecvPass as a fmt.Stringer
 func (a *RecvPass) Repr() fmt.Stringer {
-	recvAnn := a.Ann.(*RecvAnnotationKey)
+	var funcName string
+	switch key := a.Ann.(type) {
+	case *RecvAnnotationKey:
+		funcName = key.FuncDecl.Name()
+	case *CallSiteRecvAnnotationKey:
+		funcName = key.FuncDecl.Name()
+	default:
+		panic(fmt.Sprintf("Expected RecvAnnotationKey or CallSiteRecvAnnotationKey but got: %T", key))
+	}
 	return RecvPassRepr{
-		FuncName:      recvAnn.FuncDecl.Name(),
+		FuncName:      funcName,
 		AssignmentStr: a.String(),
 	}
 }

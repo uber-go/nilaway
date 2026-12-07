@@ -155,7 +155,7 @@ type ObservedMap struct {
 }
 
 // CallSite uniquely identifies a function call. It contains the called function object and the
-// code location of the call expression.
+// code location of the left parenthesis of the call expression.
 type CallSite struct {
 	Fun      *types.Func
 	Location token.Position
@@ -652,7 +652,9 @@ func newObservedMap(pass *analysishelper.EnhancedPass, files []*ast.File) *Obser
 					"have parsed annotations once for every function declaration and the " +
 					"mappings should have been set up.")
 			}
-			callSite := CallSite{Fun: funcObj, Location: pass.PosToLocation(expr.Pos())}
+			// A call is identified by its left parenthesis, same as the call-site sites created
+			// by the assertion tree, since the calls in a chain all start at the same position.
+			callSite := CallSite{Fun: funcObj, Location: pass.PosToLocation(expr.Lparen)}
 			for i, val := range accFromFieldList(paramIndexMap, set, funcDecl.Type.Params, true, true) {
 				argLoc := pass.PosToLocation(expr.Args[i].Pos())
 				funcCallSiteParamAnnMap[callSite] = append(funcCallSiteParamAnnMap[callSite],
