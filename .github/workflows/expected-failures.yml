@@ -1,0 +1,101 @@
+name: Expected Failures
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare reproducers
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
+    concurrency:
+      group: expected-failures-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Fetch the event's synthetic merge and its two parents, not the moving main tip.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.x
+          cache: false
+
+      - name: Compare using the base harness
+        id: compare
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          GOTOOLCHAIN: local
+          GOWORK: off
+        run: |
+          report="$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
+          BASE_SHA=""
+          no_comparison() {
+            {
+              if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                printf "PR snapshot: base \`%s\`, head \`%s\`, merge \`%s\`.\n\n" "$BASE_SHA" "$HEAD_SHA" "$MERGE_SHA"
+              fi
+              printf '**No comparison:** %s\n' "$1"
+            } | tee -a "$GITHUB_STEP_SUMMARY" "$report"
+          }
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            no_comparison 'the PR snapshot is missing a full head or merge SHA.'
+            exit 1
+          fi
+          parents="$(git -c log.showSignature=false show -s --format=%P "$MERGE_SHA" 2>/dev/null || true)"
+          read -r BASE_SHA merge_head extra <<< "$parents"
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$merge_head" != "$HEAD_SHA" || -n "$extra" ]]; then
+            no_comparison 'the PR merge snapshot does not match the PR head.'
+            exit 1
+          fi
+          if ! git switch --detach "$BASE_SHA"; then
+            no_comparison 'the base snapshot is unavailable.'
+            exit 1
+          fi
+          if [[ ! -f tools/cmd/expected-failures/main.go || ! -f tools/internal/expectedfailures/probe/main.go ]]; then
+            no_comparison 'the base snapshot does not contain the harness.'
+            exit 1
+          fi
+          cd tools
+          if ! go run -mod=readonly ./cmd/expected-failures \
+            -pr -base "$BASE_SHA" -candidate "$MERGE_SHA" -head "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY" "$report"; then
+            if [[ ! -s "$report" ]]; then
+              no_comparison 'the base harness could not run.'
+            fi
+            exit 1
+          fi
+
+      - name: Record a comparison setup failure
+        if: ${{ failure() && steps.compare.outcome == 'skipped' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          {
+            if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              printf "PR snapshot: base \`%s\`, head \`%s\`, merge \`%s\`.\n\n" "$BASE_SHA" "$HEAD_SHA" "$MERGE_SHA"
+            fi
+            printf '**No comparison:** checkout or toolchain setup failed.\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/expected-failures-${GITHUB_RUN_ATTEMPT}.md"
+
+      - name: Upload report for the PR comment
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/expected-failures-${{ github.run_attempt }}.md
+          archive: false
+          retention-days: 3
+          if-no-files-found: error
