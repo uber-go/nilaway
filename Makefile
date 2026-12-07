@@ -59,6 +59,10 @@ golden-test:
 	@cd tools && go install go.uber.org/nilaway/tools/cmd/golden-test
 	@$(GOBIN)/golden-test $(ARGS)
 
+.PHONY: expected-failures
+expected-failures:
+	@cd tools && GOTOOLCHAIN=local GOWORK=off go run ./cmd/expected-failures $(ARGS)
+
 .PHONY: bench
 bench:
 	go test -run='^$$' -bench=. $(ARGS) .
