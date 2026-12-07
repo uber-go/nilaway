@@ -156,7 +156,6 @@ func testRecvChain() {
 	_ = n.id().next().id()
 }
 
-
 // The same applies to the result sites of a method with a contract about its parameter: the
 // result of the inner `withParam(new(int))` is nonnil, while that of the outer `withParam(nil)` is
 // nilable.
