@@ -172,3 +172,42 @@ func testParamChain() {
 	n := &node{}
 	_ = n.withParam(new(int)).withParam(nil)
 }
+
+// `s.self()` is `(&s).self()`, and `&s` is never nil, even if the slice `s` is.
+type mySlice []int
+
+func (s *mySlice) self() *mySlice {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func testRecvImplicitAddrNilableType() {
+	var s mySlice
+	v := s.self()
+	_ = *v
+}
+
+func testRecvExplicitAddrNilableType() {
+	var s mySlice
+	v := (&s).self()
+	_ = *v
+}
+
+// The receiver `w.s` is `&w.s`, which is nonnil, but reading `w.s` still needs a nonnil `w`.
+type sliceHolder struct {
+	s mySlice
+}
+
+func testRecvImplicitAddrField() {
+	var w *sliceHolder
+	v := w.s.self() // want "accessed field `s`"
+	_ = *v
+}
+
+func testRecvImplicitAddrNilablePtr() {
+	var s *mySlice
+	v := s.self()
+	_ = *v // want "result 0 of `self\\(\\)`.* dereferenced"
+}

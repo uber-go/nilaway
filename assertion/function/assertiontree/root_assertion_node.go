@@ -123,6 +123,28 @@ func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func)
 	return nil, false
 }
 
+// recvIsImplicitAddr returns whether the given call `x.m()` to the method m passes the implicit
+// address `&x` of an addressable value `x` as the receiver, i.e., whether m has a pointer receiver
+// and `x` is not a pointer. Such a receiver is never nil, even if `x` is a nil value (e.g., of a
+// slice or map type).
+func recvIsImplicitAddr(info *types.Info, call *ast.CallExpr, funcObj *types.Func) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection, ok := info.Selections[sel]
+	if !ok || selection.Kind() != types.MethodVal {
+		return false
+	}
+	recv := funcObj.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	_, ptrRecv := recv.Type().Underlying().(*types.Pointer)
+	_, ptrExpr := selection.Recv().Underlying().(*types.Pointer)
+	return ptrRecv && !ptrExpr
+}
+
 // contractRecvAtCall returns the receiver expression and the called method, and true, if the given
 // call applies the contracts of a method whose contract is about its receiver.
 func (r *RootAssertionNode) contractRecvAtCall(call *ast.CallExpr) (ast.Expr, *types.Func, bool) {
@@ -721,19 +743,25 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 		if recv, recvFunc, ok := r.contractRecvAtCall(expr); ok {
 			// This is a call to a method whose contract is about its receiver. Similar to the
 			// arguments of a function with contracts, the receiver is consumed at a new receiver
-			// site at every call site. In particular, an addressable value `x` calling a pointer
-			// method is implicitly passed as `&x` here, which is never nil.
-			r.AddConsumption(&annotation.ConsumeTrigger{
-				Annotation: &annotation.RecvPass{
-					TriggerIfNonNil: &annotation.TriggerIfNonNil{
-						Ann: &annotation.CallSiteRecvAnnotationKey{
-							FuncDecl: recvFunc,
-							Location: r.CallSiteLocationOf(expr),
-						},
-					}},
-				Expr:   recv,
-				Guards: guard.NoGuards(),
-			})
+			// site at every call site.
+			//
+			// An addressable value `x` calling a pointer method is implicitly passed as `&x`,
+			// which is never nil, even if `x` itself is a nil slice or map. So `x` must not flow
+			// into the receiver site, which is then left unconstrained, as for an argument that
+			// is never nil.
+			if !recvIsImplicitAddr(r.Pass().TypesInfo, expr, recvFunc) {
+				r.AddConsumption(&annotation.ConsumeTrigger{
+					Annotation: &annotation.RecvPass{
+						TriggerIfNonNil: &annotation.TriggerIfNonNil{
+							Ann: &annotation.CallSiteRecvAnnotationKey{
+								FuncDecl: recvFunc,
+								Location: r.CallSiteLocationOf(expr),
+							},
+						}},
+					Expr:   recv,
+					Guards: guard.NoGuards(),
+				})
+			}
 			r.AddComputation(recv)
 		} else {
 			r.AddComputation(expr.Fun)
