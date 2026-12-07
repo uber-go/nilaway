@@ -127,6 +127,21 @@ The decoupling of error generation and error reporting logic makes it possible t
 - Root module: Core NilAway implementation
 - `tools/` module: Development tools (golden-test, integration-test)
 - `testdata/` directory: Comprehensive test cases organized by feature
+- `.github/actions/nilaway/` directory: Composite GitHub Action wrapper (stdlib Python 3.10+) and its unit/integration tests
+
+## GitHub Action
+
+The composite GitHub Action in `.github/actions/nilaway/` is tested independently from the Go `Makefile` targets:
+
+```bash
+# Run unit tests plus integration tests (both pinned version and HEAD ./cmd/nilaway)
+python3 -X utf8 -B -m unittest discover -s .github/actions/nilaway -p 'test_*.py' -v
+```
+
+When maintaining the action:
+
+- **Updating the pinned version**: Compute the Go pseudo-version for the target `main` commit (`go list -m -f '{{.Version}}' go.uber.org/nilaway@<commit-sha>`) and update `.github/actions/nilaway/nilaway-version.txt`. Note that new NilAway CLI flags must land on `main` (and be pinned) before smoke steps using the pinned version can exercise them; `HeadIntegrationTest` validates wrapper compatibility against `HEAD` `./cmd/nilaway`.
+- **Upgrading Go versions**: When NilAway updates its minimum Go version in `go.mod`, keep the Go version matrix in `.github/workflows/nilaway-action.yml` and the minimum version note in `.github/actions/nilaway/README.md` in sync.
 
 ## More docs
 Refer to `docs/` directory for more documentations on other aspects of NilAway.

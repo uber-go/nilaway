@@ -1,0 +1,71 @@
+name: NilAway
+description: Find potential nil panics in a Go module and annotate the affected lines.
+
+inputs:
+  working-directory:
+    description: Directory with the module's go.mod, relative to the checkout.
+    default: "."
+  packages:
+    description: Space- or newline-separated Go package patterns to analyze.
+    default: "./..."
+  exclude-pkgs:
+    description: Comma- or newline-separated package import-path prefixes to exclude from analysis.
+    default: ""
+  exclude-file-docstrings:
+    description: Comma- or newline-separated file docstring substrings used to exclude generated files.
+    default: ""
+  exclude-test-files:
+    description: Set to true to exclude diagnostics that involve *_test.go files.
+    default: "false"
+  nilaway-version:
+    description: Exact NilAway module version. Leave blank to use the pinned version.
+    default: ""
+  fail-on-findings:
+    description: Set to false to warn about findings without failing the check.
+    default: "true"
+  experimental-anonymous-function:
+    description: Enable experimental anonymous function analysis and emit a warning.
+    default: "false"
+  experimental-struct-init:
+    description: Enable experimental struct initialization analysis and emit a warning.
+    default: "false"
+  experimental-struct-init-v2:
+    description: Enable experimental struct initialization analysis v2 and emit a warning.
+    default: "false"
+
+outputs:
+  finding-count:
+    description: Total findings in a completed scan, before the annotation limit.
+    value: ${{ steps.scan.outputs.finding-count }}
+
+runs:
+  using: composite
+  steps:
+    - name: Analyze Go module
+      id: scan
+      shell: bash
+      env:
+        NILAWAY_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        NILAWAY_PACKAGES: ${{ inputs.packages }}
+        NILAWAY_EXCLUDE_PKGS: ${{ inputs.exclude-pkgs }}
+        NILAWAY_EXCLUDE_FILE_DOCSTRINGS: ${{ inputs.exclude-file-docstrings }}
+        NILAWAY_EXCLUDE_TEST_FILES: ${{ inputs.exclude-test-files }}
+        NILAWAY_VERSION: ${{ inputs.nilaway-version }}
+        NILAWAY_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        NILAWAY_EXPERIMENTAL_ANONYMOUS_FUNCTION: ${{ inputs.experimental-anonymous-function }}
+        NILAWAY_EXPERIMENTAL_STRUCT_INIT: ${{ inputs.experimental-struct-init }}
+        NILAWAY_EXPERIMENTAL_STRUCT_INIT_V2: ${{ inputs.experimental-struct-init-v2 }}
+      run: |
+        cd "${RUNNER_TEMP:-$GITHUB_ACTION_PATH}"
+        py=""
+        for candidate in python3 python; do
+          if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -I -c 'import sys; raise SystemExit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+            py="$candidate"
+            break
+          fi
+        done
+        if [[ -z "$py" ]]; then
+          echo "::error title=NilAway action failed::[Configuration] Python 3.10+ is required to run this action"
+          exit 1
+        fi
+        "$py" -I -X utf8 "$GITHUB_ACTION_PATH/run.py"
