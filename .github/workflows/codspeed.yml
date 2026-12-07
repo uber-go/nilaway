@@ -19,6 +19,7 @@ jobs:
     runs-on: codspeed-macro
     env:
       CODSPEED_PERF_UNWINDING_MODE: fp
+      NILAWAY_BENCH_REQUIRE_FX: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -28,10 +29,17 @@ jobs:
         with:
           go-version: 1.26.x
           cache: true
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: |
+            **/go.sum
+            .github/scripts/prepare-fx-benchmark.sh
 
       - name: Download dependencies
         run: go mod download
+
+      - name: Prepare pinned Fx benchmark corpus
+        run: |
+          corpus_dir=$(bash .github/scripts/prepare-fx-benchmark.sh)
+          echo "NILAWAY_BENCH_FX_DIR=$corpus_dir" >> "$GITHUB_ENV"
 
       - name: Run benchmarks
         uses: CodSpeedHQ/action@v5
