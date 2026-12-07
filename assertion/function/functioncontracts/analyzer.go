@@ -56,6 +56,18 @@ func (*Contracts) AFact() {}
 // Map stores the mappings from *types.Func to associated function contracts.
 type Map map[*types.Func]Contracts
 
+// HasOnlyNonNilToNonNil returns whether the given function has only one contract that is
+// nonnil->nonnil. Only such contracts are applied at call sites for now.
+func (m Map) HasOnlyNonNilToNonNil(funcObj *types.Func) bool {
+	contracts, ok := m[funcObj]
+	if !ok || len(contracts) != 1 {
+		return false
+	}
+	ctr := contracts[0]
+	return len(ctr.Ins) == 1 && ctr.Ins[0] == NonNil &&
+		len(ctr.Outs) == 1 && ctr.Outs[0] == NonNil
+}
+
 func run(p *analysis.Pass) (Map, error) {
 	pass := analysishelper.NewEnhancedPass(p)
 	conf := pass.ResultOf[config.Analyzer].(*config.Config)

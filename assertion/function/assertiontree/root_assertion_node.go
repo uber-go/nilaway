@@ -124,7 +124,13 @@ func (r *RootAssertionNode) contractRecvAtCall(call *ast.CallExpr) (ast.Expr, *t
 		return nil, nil, false
 	}
 	funcObj, ok := r.ObjectOf(ident).(*types.Func)
-	if !ok || !r.HasContract(funcObj) {
+	if !ok {
+		return nil, nil, false
+	}
+	// Use the same rule as findCallsToContractedFunctions, which decides the calls that the flow
+	// from the receiver to the result is duplicated to. For any other contract, the call keeps the
+	// shared receiver and return sites.
+	if !r.functionContext.funcContracts.HasOnlyNonNilToNonNil(funcObj) {
 		return nil, nil, false
 	}
 	// The flow from the receiver to the result of a method is duplicated to its call sites only

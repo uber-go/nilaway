@@ -448,7 +448,7 @@ func findCallsToContractedFunctions(
 		//  want to support multiple contracts or contracts with multiple/other values not only we
 		//  should update here, but we should also make changes to other parts of duplicating
 		//  triggers.
-		if !hasOnlyNonNilToNonNilContract(functionContracts, funcObj) {
+		if !functionContracts.HasOnlyNonNilToNonNil(funcObj) {
 			return true
 		}
 		// A function without declared parameters can only have a contract about its receiver,
@@ -463,18 +463,6 @@ func findCallsToContractedFunctions(
 		return true
 	})
 	return calls
-}
-
-// hasOnlyNonNilToNonNilContract returns whether the given function has only one contract that is
-// nonnil->nonnil.
-func hasOnlyNonNilToNonNilContract(funcContracts functioncontracts.Map, funcObj *types.Func) bool {
-	contracts, ok := funcContracts[funcObj]
-	if !ok || len(contracts) != 1 {
-		return false
-	}
-	ctr := contracts[0]
-	return len(ctr.Ins) == 1 && ctr.Ins[0] == functioncontracts.NonNil &&
-		len(ctr.Outs) == 1 && ctr.Outs[0] == functioncontracts.NonNil
 }
 
 // analyzeFunc analyzes a given function declaration and emit generated triggers, or an error if

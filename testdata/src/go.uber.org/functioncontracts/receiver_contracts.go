@@ -112,3 +112,20 @@ func testValueRecvViaPtrMethodExpr() {
 	v := (*myInts).same(p)
 	_ = v[0] // want "result 0 of `same\\(\\)`"
 }
+
+// Only a single contract(nonnil -> nonnil) is applied at call sites (see
+// findCallsToContractedFunctions). Any other written contract leaves the call reading the shared
+// return site, which is nilable here.
+// contract(nonnil -> false)
+func (m *myInt) writtenOtherContract() *myInt {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
+func testRecvWrittenOtherContract() {
+	var p *myInt
+	_ = *p.writtenOtherContract() // want "result 0 of `writtenOtherContract\\(\\)`.* dereferenced"
+}
+
