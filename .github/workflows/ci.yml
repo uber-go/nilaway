@@ -40,14 +40,15 @@ jobs:
         name: Lint
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    # Keep the existing Linux check names: they are required on main.
+    name: Test (${{ matrix.go }}${{ matrix.os != 'ubuntu-latest' && format(', {0}', matrix.os) || '' }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      # Do not cancel the sibling matrix leg when one leg fails, so that a failure on one Go
-      # version does not hide the result of the other.
+      # A failure on one OS or Go version should not hide the other results.
       fail-fast: false
       matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
         go: [ "1.26.x", "1.27.x" ]
     steps:
       - uses: actions/checkout@v7
@@ -63,9 +64,10 @@ jobs:
         run: go mod download
 
       - name: Build
-        run: make build
+        run: go build ./...
 
       - name: Test and generate coverage report
+        if: matrix.os == 'ubuntu-latest'
         run: make cover
         env:
           # Building and running the test binaries is very memory-heavy. Running
@@ -73,9 +75,28 @@ jobs:
           GOFLAGS: -timeout=20m -p=1
 
       - name: Upload coverage to codecov.io
+        if: matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      # Omit -race on macOS and Windows: Linux already runs -race on every Go version,
+      # while -race hits TSan commit-limit OOM on Windows and exceeds the 20m timeout on macOS.
+      # Also serialize subtests (-parallel=1) and cap the Go runtime memory target (GOMEMLIMIT):
+      # -p=1 only serializes packages, whereas nilaway_test.go runs many parallel analysistest
+      # subtests that otherwise exhaust Windows' strict virtual commit limit (VirtualAlloc errno=1455).
+      - name: Test root module
+        if: matrix.os != 'ubuntu-latest'
+        run: go test -timeout=20m -p=1 -parallel=1 ./...
+        env:
+          GOMEMLIMIT: 8GiB
+
+      - name: Test tools module
+        if: matrix.os != 'ubuntu-latest'
+        working-directory: tools
+        run: go test -timeout=20m -p=1 -parallel=1 ./...
+        env:
+          GOMEMLIMIT: 8GiB
 
   integration-test:
     name: Integration Test
