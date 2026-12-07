@@ -129,3 +129,46 @@ func testRecvWrittenOtherContract() {
 	_ = *p.writtenOtherContract() // want "result 0 of `writtenOtherContract\\(\\)`.* dereferenced"
 }
 
+// In a call chain, every call starts at the same position, so the call sites below must be told
+// apart by their left parentheses. Otherwise the nilable receiver of the outer `id()` (the result
+// of `next()`) is mixed up with the nonnil receiver `n` of the inner `id()`.
+type node struct {
+	f *node
+}
+
+func (n *node) id() *node {
+	if n == nil {
+		return nil
+	}
+	return n
+}
+
+// next reads a field of its receiver, so the receiver must be nonnil, and it may return nil.
+func (n *node) next() *node {
+	if n.f == nil {
+		return nil
+	}
+	return n.f
+}
+
+func testRecvChain() {
+	n := &node{}
+	_ = n.id().next().id()
+}
+
+
+// The same applies to the result sites of a method with a contract about its parameter: the
+// result of the inner `withParam(new(int))` is nonnil, while that of the outer `withParam(nil)` is
+// nilable.
+func (n *node) withParam(p *int) *node {
+	_ = n.f
+	if p == nil {
+		return nil
+	}
+	return &node{}
+}
+
+func testParamChain() {
+	n := &node{}
+	_ = n.withParam(new(int)).withParam(nil)
+}

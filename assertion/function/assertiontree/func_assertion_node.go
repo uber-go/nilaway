@@ -63,7 +63,7 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 		f.decl.Signature().Params().Len() == 0 && root.hasCallSiteContract(f.decl, f.call) {
 		return &annotation.FuncReturn{
 			TriggerIfNilable: &annotation.TriggerIfNilable{
-				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.LocationOf(f.call))}}
+				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.CallSiteLocationOf(f.call))}}
 	}
 
 	if f.decl.Type().(*types.Signature).Recv() != nil {

@@ -372,16 +372,19 @@ func duplicateFullTrigger(
 	isParamProducer bool,
 	isReturnConsumer bool,
 ) annotation.FullTrigger {
+	// The locations below must match the ones used by the assertion tree for the call-site sites
+	// (see RootAssertionNode.CallSiteLocationOf). The calls in a chain such as `x.f().g().f()` all
+	// start at the same position, so a call is identified by its left parenthesis.
+	callLoc := pass.PosToLocation(callExpr.Lparen)
+
+	// For a method whose contract is about its receiver, the receiver is the contract input, and
+	// its call-site site is identified by the call. Otherwise, the input is the argument.
 	// TODO: what if we have more than one parameter, planned in future revisions
-	// For a method whose contract is about its receiver, the receiver is the contract input.
-	var argExpr ast.Expr
-	recvExpr, isRecvContract := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, callee)
-	if isRecvContract {
-		argExpr = recvExpr
-	} else {
-		argExpr = callExpr.Args[0]
+	_, isRecvContract := assertiontree.ContractRecvExpr(pass.TypesInfo, callExpr, callee)
+	argLoc := callLoc
+	if !isRecvContract {
+		argLoc = pass.PosToLocation(callExpr.Args[0].Pos())
 	}
-	argLoc := pass.PosToLocation(argExpr.Pos())
 
 	// Create the duplicated full trigger
 	// TODO: we just copy the pointer for producer and consumer because I don't see a problem when
@@ -406,8 +409,7 @@ func duplicateFullTrigger(
 		}
 	}
 	if isReturnConsumer {
-		retLoc := pass.PosToLocation(callExpr.Pos())
-		dupTrigger.Consumer = annotation.DuplicateReturnConsumer(trigger.Consumer, retLoc)
+		dupTrigger.Consumer = annotation.DuplicateReturnConsumer(trigger.Consumer, callLoc)
 		// Set up the site that controls the controlled full trigger to be created
 		if isRecvContract {
 			dupTrigger.Controller = &annotation.CallSiteRecvAnnotationKey{FuncDecl: callee, Location: argLoc}

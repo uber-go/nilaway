@@ -55,6 +55,13 @@ func (r *RootAssertionNode) LocationOf(expr ast.Expr) token.Position {
 	return r.Pass().PosToLocation(expr.Pos())
 }
 
+// CallSiteLocationOf returns the location that identifies the given call in call-site annotation
+// sites. It is the position of the left parenthesis of the call, since the calls in a chain such
+// as `x.f().g().f()` all start at the same position (that of `x`).
+func (r *RootAssertionNode) CallSiteLocationOf(call *ast.CallExpr) token.Position {
+	return r.Pass().PosToLocation(call.Lparen)
+}
+
 // HasContract returns if the given function has any contracts.
 func (r *RootAssertionNode) HasContract(funcObj *types.Func) bool {
 	_, ok := r.functionContext.funcContracts[funcObj]
@@ -721,7 +728,7 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 					TriggerIfNonNil: &annotation.TriggerIfNonNil{
 						Ann: &annotation.CallSiteRecvAnnotationKey{
 							FuncDecl: recvFunc,
-							Location: r.LocationOf(recv),
+							Location: r.CallSiteLocationOf(expr),
 						},
 					}},
 				Expr:   recv,
