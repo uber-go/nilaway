@@ -64,6 +64,10 @@ Then, run the linter by:
 nilaway -include-pkgs="<YOUR_PKG_PREFIX>,<YOUR_PKG_PREFIX_2>" ./...
 ```
 
+To print version information, use `nilaway -V=full`. The standalone driver
+reserves bare `-V` for the `go vet` version protocol, so `nilaway -V` reports
+`unsupported flag value: -V=true (use -V=full)` instead of printing the version.
+
 > [!TIP]  
 > Disable the `pretty-print` flag when output as JSON:
 >
