@@ -1,0 +1,85 @@
+//  Copyright (c) 2023 Uber Technologies, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/*
+This is a test for checking that affiliations witnessed inside anonymous functions generate the
+same interface-implementation nilability checks as affiliations witnessed in top-level functions.
+*/
+
+package anonymousfunction
+
+type AffI interface {
+	get() *int
+}
+
+type AffS struct{}
+
+func (AffS) get() *int {
+	return nil
+}
+
+type SafeI interface {
+	get() *int
+}
+
+type SafeS struct {
+	i int
+}
+
+func (s *SafeS) get() *int {
+	return &s.i
+}
+
+func testAffiliationReturnInAnonFunc() {
+	// affiliation witnessed in the return statement of an anonymous function: its results must be
+	// matched against the anonymous function's own signature, not the enclosing function's
+	f := func() AffI {
+		return &AffS{}
+	}
+	v := f()
+	_ = *v.get() //want "returned as result"
+}
+
+func testAffiliationAssignInAnonFunc() {
+	f := func() {
+		// affiliation witnessed in an assignment inside an anonymous function; the implementation
+		// always returns nonnil, so the dereference below is safe
+		var i SafeI = &SafeS{}
+		_ = *i.get()
+	}
+	f()
+}
+
+// a distinct interface-implementation pair for the nested case: NilAway caches each affiliation
+// pair once per package, so reusing AffI/AffS here would not produce new triggers
+type NestedI interface {
+	get() *int
+}
+
+type NestedS struct{}
+
+func (NestedS) get() *int {
+	return nil
+}
+
+func testAffiliationNestedAnonFunc() {
+	// nested anonymous functions: the affiliation is witnessed two levels deep
+	f := func() func() NestedI {
+		return func() NestedI {
+			return &NestedS{}
+		}
+	}
+	v := f()()
+	_ = *v.get() //want "returned as result"
+}
