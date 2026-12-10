@@ -46,3 +46,17 @@ func ignoredErrFuncValue(s *FuncValueS) {
 	v, _ := s.f()
 	_ = *v //want "lacking guarding"
 }
+
+// a function value may be declared with a named function type; the guarding semantics must be the
+// same as for an unnamed function type
+type namedFuncType func() (*int, error)
+
+type NamedFuncValueS struct {
+	f namedFuncType
+}
+
+func unguardedNamedFuncValue(s *NamedFuncValueS) {
+	v, err := s.f()
+	_ = err
+	_ = *v //want "lacking guarding"
+}
