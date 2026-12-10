@@ -18,6 +18,7 @@ package affiliation
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -96,26 +97,33 @@ func (a *Affiliation) computeTriggersForCastingSites(pass *analysishelper.Enhanc
 
 		// identify sites of explicit or implicit casts
 		for _, decl := range file.Decls {
-			f, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				a.inspectCastingSites(pass, d.Type.Results, d.Body, upstreamCache, currentCache)
+			case *ast.GenDecl:
+				// package-level declarations can also witness an affiliation, e.g. var i I = &S{}.
+				// There is no enclosing function signature here, so return statements are not
+				// matched; function literals among the values are still recursed into.
+				if d.Tok != token.VAR && d.Tok != token.CONST {
+					continue
+				}
+				a.inspectCastingSites(pass, nil, d, upstreamCache, currentCache)
 			}
-
-			a.inspectCastingSites(pass, f.Type.Results, f.Body, upstreamCache, currentCache)
 		}
 	}
 }
 
-// inspectCastingSites walks the body of a function (a top-level declaration or an anonymous function) and
-// identifies sites of explicit or implicit casts within it. funcResults must be the result field list of the
-// function that owns body, so that return statements are matched against the signature of the function they
-// actually return from.
-func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, funcResults *ast.FieldList, body *ast.BlockStmt, upstreamCache, currentCache *orderedmap.OrderedMap[Pair, bool]) {
-	if body == nil {
+// inspectCastingSites walks a function body (a top-level declaration or an anonymous function) or a
+// package-level declaration and identifies sites of explicit or implicit casts within it. funcResults must be
+// the result field list of the function that owns the walked node, so that return statements are matched
+// against the signature of the function they actually return from; it is nil for package-level declarations,
+// which have no enclosing function signature.
+func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, funcResults *ast.FieldList, node ast.Node, upstreamCache, currentCache *orderedmap.OrderedMap[Pair, bool]) {
+	if node == nil {
 		return
 	}
 
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(node, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.AssignStmt:
 			// special case of n-to-1 assignment from a function with multiple returns: e.g., i1, i2 = foo(), where foo() return s1, s2
