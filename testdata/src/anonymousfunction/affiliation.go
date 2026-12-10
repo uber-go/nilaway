@@ -83,3 +83,29 @@ func testAffiliationNestedAnonFunc() {
 	v := f()()
 	_ = *v.get() //want "returned as result"
 }
+
+// a fresh pair again: the method expression call below is the only place where this affiliation is
+// witnessed in the package
+type MethExprI interface {
+	get() *int
+}
+
+type MethExprS struct{}
+
+func (*MethExprS) get() *int {
+	return nil
+}
+
+// methExprRecv does not implement MethExprI, so the receiver argument alone cannot witness the
+// affiliation
+type methExprRecv struct{}
+
+func (methExprRecv) consume(i MethExprI) {
+	_ = *i.get() //want "returned as result"
+}
+
+func testAffiliationMethodExpr() {
+	// in a method expression call the first argument is the receiver, which is not a parameter of
+	// the method: the interface-typed parameter must be matched against &MethExprS{}
+	methExprRecv.consume(methExprRecv{}, &MethExprS{})
+}
