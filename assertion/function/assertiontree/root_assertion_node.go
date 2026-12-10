@@ -786,17 +786,22 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 						if r.isFunc(argFuncIdent) {
 							funcObj := r.ObjectOf(argFuncIdent).(*types.Func)
 
-							// Check if it is a rich check effect function call. If yes, this needs special handling.
-							if typeshelper.FuncIsErrReturning(funcObj.Signature()) || typeshelper.FuncIsOkReturning(funcObj.Signature()) {
-								// TODO: this is a temporary suppression which will be removed once we add support for
-								//  handling such cases precisely.
-								return true
-							}
+							// Check if it is a rich check effect function call. If yes, the error (or ok) result is
+							// passed along with the other results, so the guarding responsibility transfers to the
+							// receiving function, exactly as when the results are returned directly (see the
+							// GuardMatched handling for direct returns in backprop.go). We therefore generate the
+							// triggers with a guard-matched consumer instead of suppressing them, keeping the
+							// nilability flow intact without flagging the pass itself (issue #101).
+							isRichCheck := typeshelper.FuncIsErrReturning(funcObj.Signature()) || typeshelper.FuncIsOkReturning(funcObj.Signature())
 							if n := typeshelper.FuncNumResults(funcObj); n > 1 {
 								// is a pass of a multiply returning function to another function
 								_, producers := r.ParseExprAsProducer(argFunc, true)
 								if len(producers) != n {
-									panic("function number of returns differed on alternate inspections")
+									// A hook (such as an error wrapper) can collapse the results of a multi-result
+									// call into a single producer. The producers then cannot be paired with the
+									// parameter positions, so we skip generating argument-pass triggers for this
+									// call, as we did before, instead of failing the analysis.
+									return true
 								}
 								for i, producer := range producers {
 									r.AddNewTriggers(annotation.FullTrigger{
@@ -809,8 +814,9 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 												TriggerIfNonNil: &annotation.TriggerIfNonNil{
 													Ann: annotation.ParamKeyFromArgNum(fdecl, i),
 												}},
-											Expr:   argFunc,
-											Guards: guard.NoGuards(),
+											Expr:         argFunc,
+											Guards:       guard.NoGuards(),
+											GuardMatched: isRichCheck,
 										},
 									})
 								}
