@@ -785,6 +785,41 @@ func (f FuncReturnRepr) String() string {
 	return sb.String()
 }
 
+// FuncValReturn is used when a value is determined to flow from the return of a call through a
+// function value (e.g., a struct field of function type called as `s.f()`)
+type FuncValReturn struct {
+	*TriggerIfNilable
+
+	IsFromRichCheckEffectFunc bool
+}
+
+// equals returns true if the passed ProducingAnnotationTrigger is equal to this one
+func (f *FuncValReturn) equals(other ProducingAnnotationTrigger) bool {
+	if other, ok := other.(*FuncValReturn); ok {
+		return f.TriggerIfNilable.equals(other.TriggerIfNilable) &&
+			f.IsFromRichCheckEffectFunc == other.IsFromRichCheckEffectFunc
+	}
+	return false
+}
+
+// Repr returns this FuncValReturn as a fmt.Stringer
+func (f *FuncValReturn) Repr() fmt.Stringer {
+	if key, ok := f.Ann.(*FuncValRetAnnotationKey); ok {
+		return FuncValReturnRepr{key.RetNum, key.VarDecl.Name()}
+	}
+	panic(fmt.Sprintf("Expected FuncValRetAnnotationKey but got: %T", f.Ann))
+}
+
+// FuncValReturnRepr is a fmt.Stringer storing the needed information to compactly encode a FuncValReturn
+type FuncValReturnRepr struct {
+	RetNum  int
+	VarName string
+}
+
+func (f FuncValReturnRepr) String() string {
+	return fmt.Sprintf("result %d of function value `%s`", f.RetNum, f.VarName)
+}
+
 // MethodReturn is used when a value is determined to flow from the return of a method
 type MethodReturn struct {
 	*TriggerIfNilable
