@@ -55,6 +55,16 @@ type NamedFuncValueS struct {
 	f namedFuncType
 }
 
+// guarded: the dereference happens only on the non-error path, so it is safe for a named function
+// type as well
+func guardedNamedFuncValue(s *NamedFuncValueS) {
+	v, err := s.f()
+	if err != nil {
+		return
+	}
+	_ = *v
+}
+
 func unguardedNamedFuncValue(s *NamedFuncValueS) {
 	v, err := s.f()
 	_ = err
