@@ -173,14 +173,26 @@ func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, fun
 			}
 		case *ast.CallExpr:
 			// e.g., func foo(i I), foo(&S{})
-			if ident := asthelper.FuncIdentFromCallExpr(node); ident != nil {
+			// the callee may be wrapped in parentheses, e.g. (T.M)(x) or (foo)(x), so unwrap it once
+			// here: both the identifier lookup and the method expression check below need the real callee
+			fun := node.Fun
+			for {
+				paren, ok := fun.(*ast.ParenExpr)
+				if !ok {
+					break
+				}
+				fun = paren.X
+			}
+			call := *node
+			call.Fun = fun
+			if ident := asthelper.FuncIdentFromCallExpr(&call); ident != nil {
 				if declObj := pass.TypesInfo.Uses[ident]; declObj != nil {
 					if fdecl, ok := declObj.(*types.Func); ok {
 						fsig := fdecl.Type().(*types.Signature)
 						// In a method expression such as T.M, the first argument is the receiver, which is not
 						// part of the declared method's parameters, so argument matching starts after it.
 						firstArg := 0
-						if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+						if sel, ok := fun.(*ast.SelectorExpr); ok {
 							if selection, ok := pass.TypesInfo.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
 								firstArg = 1
 							}
