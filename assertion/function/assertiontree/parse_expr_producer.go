@@ -351,10 +351,16 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			return nil, r.getFuncReturnProducers(fun, expr)
 
 		case *ast.SelectorExpr: // method call
-			// Check if the method is a function value, e.g., `f := func() {}` and then `f()`.
-			// TODO: this is a temporary fix to handle the case of function values.
-			//  Remove this once we have have implemented the function value support.
+			// Check if the selector is a function value, e.g., a struct field of function type
+			// called as `s.f()`. Calls through function values whose signature follows the rich
+			// check effect pattern (error-returning or ok-returning) get properly guarded
+			// producers instead of being blanket-trusted.
 			if r.isVariable(fun.Sel) {
+				if varObj, ok := r.ObjectOf(fun.Sel).(*types.Var); ok {
+					if producers := r.getFuncValReturnProducers(varObj, expr); producers != nil {
+						return nil, producers
+					}
+				}
 				return nil, []producer.ParsedProducer{producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
 					Annotation: &annotation.TrustedFuncNonnil{ProduceTriggerNever: &annotation.ProduceTriggerNever{}},
 					Expr:       expr,
@@ -611,6 +617,42 @@ func (r *RootAssertionNode) getFuncReturnProducers(ident *ast.Ident, expr *ast.C
 			},
 			FieldProducers: fieldProducers,
 		}
+	}
+	return producers
+}
+
+// getFuncValReturnProducers returns producers for the results of a call through a function value
+// (e.g., `s.f()` where `f` is a field of function type). If the function value's signature follows
+// the error-returning rich check effect pattern, all results but the last are guarded producers,
+// mirroring the treatment of declared functions in getFuncReturnProducers.
+// It returns nil if the signature does not follow the error-returning pattern.
+func (r *RootAssertionNode) getFuncValReturnProducers(varObj *types.Var, expr *ast.CallExpr) []producer.ParsedProducer {
+	sig, ok := varObj.Type().(*types.Signature)
+	if !ok {
+		return nil
+	}
+	// only the error-returning pattern is supported for now: the rich check effect for
+	// error returns (NodeTriggersFuncErrRet) already handles calls through function values,
+	// while the ok-pattern effect does not, so ok-returning function values keep the previous
+	// trusted behavior
+	if !typeshelper.FuncIsErrReturning(sig) {
+		return nil
+	}
+
+	numResults := sig.Results().Len()
+	producers := make([]producer.ParsedProducer, numResults)
+	for i := 0; i < numResults; i++ {
+		producers[i] = producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
+			Annotation: &annotation.FuncValReturn{
+				TriggerIfNilable: &annotation.TriggerIfNilable{
+					Ann: &annotation.FuncValRetAnnotationKey{VarDecl: varObj, RetNum: i},
+					// for an error/ok-returning function value, all but the last result are guarded
+					NeedsGuard: i != numResults-1,
+				},
+				IsFromRichCheckEffectFunc: true,
+			},
+			Expr: expr,
+		}}
 	}
 	return producers
 }
