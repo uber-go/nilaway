@@ -99,6 +99,11 @@ func (a *Affiliation) computeTriggersForCastingSites(pass *analysishelper.Enhanc
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
+				if d.Body == nil {
+					// a bodyless declaration (e.g. func external(), implemented in assembly) has no
+					// casting sites to collect, and walking its nil body would panic
+					continue
+				}
 				a.inspectCastingSites(pass, d.Type.Results, d.Body, upstreamCache, currentCache)
 			case *ast.GenDecl:
 				// package-level declarations can also witness an affiliation, e.g. var i I = &S{}.
@@ -147,8 +152,22 @@ func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, fun
 			}
 		case *ast.ValueSpec:
 			// e.g., var i I = &S{}
+			lhsType := pass.TypesInfo.TypeOf(node.Type)
+			if lhsType == nil {
+				// the declaration has no explicit type, so there is no declared interface to match
+				break
+			}
+			// special case of an n-to-1 declaration from a function with multiple returns: e.g.,
+			// var i1, i2 I = foo(), where foo returns s1, s2
+			if len(node.Values) == 1 && len(node.Names) > 1 {
+				if rhsSig, ok := pass.TypesInfo.TypeOf(node.Values[0]).(*types.Tuple); ok && rhsSig.Len() == len(node.Names) {
+					for i := 0; i < rhsSig.Len(); i++ {
+						a.appendTypeToTypeTriggers(lhsType, rhsSig.At(i).Type(), upstreamCache, currentCache)
+					}
+					break
+				}
+			}
 			for i := 0; i < len(node.Values); i++ {
-				lhsType := pass.TypesInfo.TypeOf(node.Type)
 				rhsType := pass.TypesInfo.TypeOf(node.Values[i])
 				a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
 			}
