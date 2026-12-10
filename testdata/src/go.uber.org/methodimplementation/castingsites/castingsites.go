@@ -96,11 +96,11 @@ func tupleInitPair() (*tupleInitS, *tupleInitS) {
 	return &tupleInitS{}, &tupleInitS{}
 }
 
-var tupleInitA, tupleInitB tupleInitI = tupleInitPair()
-
 func testTupleInit() {
-	// both names are declared by the single initializer above; one dereference is enough to show
-	// that the affiliation was recorded for the pair
+	// both names are declared by the single initializer; one dereference is enough to show that the
+	// affiliation was recorded for the pair
+	var tupleInitA, tupleInitB tupleInitI = tupleInitPair()
+	_, _ = tupleInitA, tupleInitB
 	_ = *tupleInitA.get() //want "returned as result"
 }
 
