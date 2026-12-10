@@ -57,6 +57,7 @@ func initStructsProducingAnnotationTrigger() []ProducingAnnotationTrigger {
 		&ParamFldRead{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
 		&FldReturn{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
 		&FuncReturn{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
+		&FuncValReturn{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
 		&MethodReturn{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
 		&MethodResultReachesInterface{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
 		&InterfaceParamReachesImplementation{TriggerIfNilable: &TriggerIfNilable{Ann: mockedKey}},
