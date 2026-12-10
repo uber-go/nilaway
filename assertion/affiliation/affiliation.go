@@ -150,9 +150,17 @@ func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, fun
 				if declObj := pass.TypesInfo.Uses[ident]; declObj != nil {
 					if fdecl, ok := declObj.(*types.Func); ok {
 						fsig := fdecl.Type().(*types.Signature)
-						for i := 0; i < fsig.Params().Len() && i < len(node.Args); i++ {
-							lhsType := fsig.Params().At(i).Type()          // receiver param of method declaration
-							rhsType := pass.TypesInfo.TypeOf(node.Args[i]) // caller param
+						// In a method expression such as T.M, the first argument is the receiver, which is not
+						// part of the declared method's parameters, so argument matching starts after it.
+						firstArg := 0
+						if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+							if selection, ok := pass.TypesInfo.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
+								firstArg = 1
+							}
+						}
+						for i := 0; i < fsig.Params().Len() && firstArg+i < len(node.Args); i++ {
+							lhsType := fsig.Params().At(i).Type()                   // param of method declaration
+							rhsType := pass.TypesInfo.TypeOf(node.Args[firstArg+i]) // caller param
 							a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
 						}
 					}
