@@ -627,7 +627,8 @@ func (r *RootAssertionNode) getFuncReturnProducers(ident *ast.Ident, expr *ast.C
 // mirroring the treatment of declared functions in getFuncReturnProducers.
 // It returns nil if the signature does not follow the error-returning pattern.
 func (r *RootAssertionNode) getFuncValReturnProducers(varObj *types.Var, expr *ast.CallExpr) []producer.ParsedProducer {
-	sig, ok := varObj.Type().(*types.Signature)
+	// a function value may be declared with a named function type, so look at the underlying type
+	sig, ok := varObj.Type().Underlying().(*types.Signature)
 	if !ok {
 		return nil
 	}
