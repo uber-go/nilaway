@@ -30,6 +30,7 @@ var initStructsKey = []Key{
 	&ParamAnnotationKey{},
 	&CallSiteRetAnnotationKey{},
 	&RetAnnotationKey{},
+	&FuncValRetAnnotationKey{},
 	&TypeNameAnnotationKey{},
 	&GlobalVarAnnotationKey{},
 	&RecvAnnotationKey{},
