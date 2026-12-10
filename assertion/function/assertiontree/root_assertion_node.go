@@ -786,7 +786,6 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 						if r.isFunc(argFuncIdent) {
 							funcObj := r.ObjectOf(argFuncIdent).(*types.Func)
 
-							// Check if it is a rich check effect function call. If yes, this needs special handling.
 							// Check if it is a rich check effect function call. If yes, the error (or ok) result is
 							// passed along with the other results, so the guarding responsibility transfers to the
 							// receiving function, exactly as when the results are returned directly (see the
@@ -798,7 +797,11 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 								// is a pass of a multiply returning function to another function
 								_, producers := r.ParseExprAsProducer(argFunc, true)
 								if len(producers) != n {
-									panic("function number of returns differed on alternate inspections")
+									// A hook (such as an error wrapper) can collapse the results of a multi-result
+									// call into a single producer. The producers then cannot be paired with the
+									// parameter positions, so we skip generating argument-pass triggers for this
+									// call, as we did before, instead of failing the analysis.
+									return true
 								}
 								for i, producer := range producers {
 									r.AddNewTriggers(annotation.FullTrigger{
