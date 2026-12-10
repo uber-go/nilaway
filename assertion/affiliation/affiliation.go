@@ -177,15 +177,34 @@ func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, fun
 		case *ast.ReturnStmt:
 			// function signature states interface return, but the actual return is a struct
 			// e.g., m(x *A) I { return x }
-			var results = funcResults
-			if results != nil {
-				funcSigResultsList := results.List
-				for i := range node.Results {
-					if i < len(funcSigResultsList) {
-						lhsType := pass.TypesInfo.TypeOf(funcSigResultsList[i].Type)
-						rhsType := pass.TypesInfo.TypeOf(node.Results[i])
-						a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+			if funcResults == nil {
+				break
+			}
+			// Flatten the declared results first: a single field may declare several results, as in
+			// func f() (a, b I), and the return expressions are matched position by position.
+			declared := make([]types.Type, 0, len(funcResults.List))
+			for _, fld := range funcResults.List {
+				n := len(fld.Names)
+				if n == 0 {
+					n = 1
+				}
+				t := pass.TypesInfo.TypeOf(fld.Type)
+				for i := 0; i < n; i++ {
+					declared = append(declared, t)
+				}
+			}
+			// A single return expression may carry a tuple, e.g. return f() where f returns several values.
+			if len(node.Results) == 1 && len(declared) > 1 {
+				if tup, ok := pass.TypesInfo.TypeOf(node.Results[0]).(*types.Tuple); ok && tup.Len() == len(declared) {
+					for i := range declared {
+						a.appendTypeToTypeTriggers(declared[i], tup.At(i).Type(), upstreamCache, currentCache)
 					}
+					break
+				}
+			}
+			for i := range node.Results {
+				if i < len(declared) {
+					a.appendTypeToTypeTriggers(declared[i], pass.TypesInfo.TypeOf(node.Results[i]), upstreamCache, currentCache)
 				}
 			}
 
