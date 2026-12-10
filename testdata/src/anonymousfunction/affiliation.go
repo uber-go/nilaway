@@ -109,3 +109,21 @@ func testAffiliationMethodExpr() {
 	// the method: the interface-typed parameter must be matched against &MethExprS{}
 	methExprRecv.consume(methExprRecv{}, &MethExprS{})
 }
+
+// a fresh pair again: the package-level declaration below is the only witness of this affiliation
+type PkgInitI interface {
+	get() *int
+}
+
+type PkgInitS struct{}
+
+func (*PkgInitS) get() *int {
+	return nil
+}
+
+// package-level declarations can witness an affiliation just like local ones
+var pkgInitI PkgInitI = &PkgInitS{}
+
+func testAffiliationPackageLevelInit() {
+	_ = *pkgInitI.get() //want "returned as result"
+}
