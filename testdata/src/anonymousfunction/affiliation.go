@@ -127,3 +127,28 @@ var pkgInitI PkgInitI = &PkgInitS{}
 func testAffiliationPackageLevelInit() {
 	_ = *pkgInitI.get() //want "returned as result"
 }
+
+// a bodyless declaration has no body to walk: the analyzer must skip it instead of panicking
+func bodylessExternal()
+
+// a fresh pair again: the tuple-valued declaration below is the only witness of this affiliation
+type TupleInitI interface {
+	get() *int
+}
+
+type TupleInitS struct{}
+
+func (*TupleInitS) get() *int {
+	return nil
+}
+
+func tupleInitPair() (*TupleInitS, *TupleInitS) {
+	return &TupleInitS{}, &TupleInitS{}
+}
+
+func testAffiliationTupleVarInit() {
+	// one initializer declaring two interface values: each result must be matched against the type
+	var a, b TupleInitI = tupleInitPair()
+	_ = *a.get() //want "returned as result"
+	_ = b
+}
