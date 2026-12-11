@@ -106,3 +106,59 @@ func testTupleInit() {
 
 // a declaration without a body, as used for assembly implementations, has no casting sites
 func bodylessExternal()
+
+// a single result field can declare several results, so return expressions must be matched against
+// the flattened result signature by position, not against the fields
+type groupedResultI interface {
+	get() *int
+}
+
+type groupedResultS struct{}
+
+func (*groupedResultS) get() *int {
+	return nil
+}
+
+type groupedResultJ interface {
+	get() *int
+}
+
+type groupedResultT struct{}
+
+func (*groupedResultT) get() *int {
+	return nil
+}
+
+func groupedResults() (a, b groupedResultI, c groupedResultJ) {
+	return nil, &groupedResultS{}, &groupedResultT{}
+}
+
+func testGroupedResults() {
+	_, _, c := groupedResults()
+	_ = *c.get() //want "returned as result"
+}
+
+// a single return expression may carry a tuple, and each element must be matched against its own
+// result position
+type tupleReturnI interface {
+	get() *int
+}
+
+type tupleReturnS struct{}
+
+func (*tupleReturnS) get() *int {
+	return nil
+}
+
+func tupleReturnPair() (*tupleReturnS, *tupleReturnS) {
+	return &tupleReturnS{}, &tupleReturnS{}
+}
+
+func tupleReturns() (tupleReturnI, tupleReturnI) {
+	return tupleReturnPair()
+}
+
+func testTupleReturn() {
+	a, _ := tupleReturns()
+	_ = *a.get() //want "returned as result"
+}
