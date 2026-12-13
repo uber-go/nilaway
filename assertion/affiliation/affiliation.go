@@ -195,6 +195,10 @@ func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, fun
 						if sel, ok := fun.(*ast.SelectorExpr); ok {
 							if selection, ok := pass.TypesInfo.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
 								firstArg = 1
+								// In I.M(&S{}, ...), the receiver itself is implicitly converted to I.
+								if len(node.Args) > 0 {
+									a.appendTypeToTypeTriggers(selection.Recv(), pass.TypesInfo.TypeOf(node.Args[0]), upstreamCache, currentCache)
+								}
 							}
 						}
 						for i := 0; i < fsig.Params().Len() && firstArg+i < len(node.Args); i++ {
