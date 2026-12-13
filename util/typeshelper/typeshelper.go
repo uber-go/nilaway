@@ -329,8 +329,8 @@ func GetFuncSignature(t types.Type) *types.Signature {
 	switch t2 := t.(type) {
 	case *types.Signature:
 		sig = t2
-	case *types.Alias:
-		// If the alias is a named function pointer, we extract its signature.
+	case *types.Named, *types.Alias:
+		// If the type is a named function type or an alias to one, we extract its signature.
 		// Example: `type MyFunc func() (*int, error)`
 		if s, ok := t2.Underlying().(*types.Signature); ok {
 			sig = s

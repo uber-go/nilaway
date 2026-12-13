@@ -631,3 +631,35 @@ func (rk *RecvAnnotationKey) copy() Key {
 func (rk *RecvAnnotationKey) String() string {
 	return fmt.Sprintf("Receiver of Method %s", rk.FuncDecl.Name())
 }
+
+// FuncValRetAnnotationKey identifies the annotation site for a return value of a call through a
+// function value (e.g., a struct field or variable of function type, called as `s.f()`), keyed by
+// the variable declaring the function value and the position of the return value.
+type FuncValRetAnnotationKey struct {
+	VarDecl *types.Var
+	RetNum  int // which result
+}
+
+// Object returns the types.Object that this annotation can best be interpreted as annotating
+func (k *FuncValRetAnnotationKey) Object() types.Object {
+	return k.VarDecl
+}
+
+// equals returns true if the passed key is equal to this key
+func (k *FuncValRetAnnotationKey) equals(other Key) bool {
+	if other, ok := other.(*FuncValRetAnnotationKey); ok {
+		return *k == *other
+	}
+	return false
+}
+
+// copy returns a deep copy of this key
+func (k *FuncValRetAnnotationKey) copy() Key {
+	copyKey := *k
+	return &copyKey
+}
+
+// String returns a string representation of this key
+func (k *FuncValRetAnnotationKey) String() string {
+	return fmt.Sprintf("func value result %d of `%s`", k.RetNum, k.VarDecl.Name())
+}

@@ -284,3 +284,22 @@ func deepGlobal() []*string {
 func testDeepGlobal() {
 	_ = *deepGlobal()[0] //want "deep read from global variable `globalS`"
 }
+
+// A deep assignment may target the result of calling a variable of function type: a parameter,
+// a global or a struct field. The callee is then a *types.Var, not a *types.Func, which used to
+// make the analysis panic and hide every diagnostic of the package. Such a target is handled by
+// its type, as the result of a function literal is: a nil assigned into it is reported at the
+// assignment.
+
+var ptrFuncGlobal func() **int
+
+type deepFuncHolder struct {
+	slice func() []*int
+}
+
+func testDeepAssignToResultOfFuncVar(mapFuncParam func() map[string]*int, h deepFuncHolder) {
+	*ptrFuncGlobal() = nil                  //want "assigned into a deep type expecting nonnil element type"
+	h.slice()[0] = nil                      //want "assigned into a deep type expecting nonnil element type"
+	mapFuncParam()["k"] = nil               //want "assigned into a deep type expecting nonnil element type"
+	func() []*int { return nil }()[0] = nil //want "assigned into a deep type expecting nonnil element type"
+}
