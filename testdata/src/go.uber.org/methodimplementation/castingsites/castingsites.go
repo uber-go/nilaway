@@ -64,6 +64,22 @@ func testParenMethodExpr() {
 	(parenExprRecv.consume)(parenExprRecv{}, &parenExprS{})
 }
 
+// The receiver argument is the only conversion from *receiverS to receiverI.
+type receiverI interface {
+	get(int) *int
+}
+
+type receiverS struct{}
+
+func (*receiverS) get(int) *int {
+	return nil
+}
+
+func testInterfaceMethodExpr(i receiverI) {
+	_ = receiverI.get(&receiverS{}, 1)
+	_ = *i.get(1) //want "returned as result"
+}
+
 // a package-level declaration witnesses an affiliation just like a local one
 type pkgLevelI interface {
 	get() *int
