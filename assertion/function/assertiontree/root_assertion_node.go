@@ -797,10 +797,7 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 								// is a pass of a multiply returning function to another function
 								_, producers := r.ParseExprAsProducer(argFunc, true)
 								if len(producers) != n {
-									// A hook (such as an error wrapper) can collapse the results of a multi-result
-									// call into a single producer. The producers then cannot be paired with the
-									// parameter positions, so we skip generating argument-pass triggers for this
-									// call, as we did before, instead of failing the analysis.
+									// Skip the call if we cannot pair each producer with its parameter.
 									return true
 								}
 								for i, producer := range producers {

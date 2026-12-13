@@ -60,23 +60,16 @@ var _newErrorFuncNameRegex = regexp.MustCompile(`(?i)new[^ ]*error[^ ]*`)
 // isErrorWrapperFunc implements a heuristic to identify error wrapper functions (e.g., `errors.Wrapf(err, "message")`).
 // It does this by applying the following criteria:
 // - the function must have at least one argument of error-implementing type, and
-// - the function must return an error-implementing type as its last return value.
+// - the function must return an error-implementing type as its only return value.
 func isErrorWrapperFunc(pass *analysishelper.EnhancedPass, call *ast.CallExpr) bool {
 	funcIdent := asthelper.FuncIdentFromCallExpr(call)
 	if funcIdent == nil {
 		return false
 	}
 
-	// Return early if the function object is nil or does not return an error.
-	var funcObj *types.Func
-	if obj := pass.TypesInfo.ObjectOf(funcIdent); obj != nil {
-		if fObj, ok := obj.(*types.Func); ok {
-			if typeshelper.FuncIsErrReturning(typeshelper.GetFuncSignature(fObj.Signature())) {
-				funcObj = fObj
-			}
-		}
-	}
-	if funcObj == nil {
+	// The hook produces a single non-nil error. Leave multi-result calls to normal tuple analysis.
+	funcObj, ok := pass.TypesInfo.ObjectOf(funcIdent).(*types.Func)
+	if !ok || typeshelper.FuncNumResults(funcObj) != 1 || !typeshelper.FuncIsErrReturning(funcObj.Signature()) {
 		return false
 	}
 
