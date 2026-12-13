@@ -559,9 +559,14 @@ func exprAsAssignmentConsumer(rootNode *RootAssertionNode, expr ast.Node, exprRH
 					}, nil
 				}
 			case *ast.CallExpr:
-				// check if this is a call to a function by name
+				// check if this is a call to a function by name; any other callee (a variable of
+				// function type, a builtin such as make, or a conversion to a named type) falls
+				// through to the handling by type below, as a call of a function literal does
 				if ident := asthelper.FuncIdentFromCallExpr(expr); ident != nil {
-					obj := rootNode.ObjectOf(ident).(*types.Func)
+					obj, ok := rootNode.ObjectOf(ident).(*types.Func)
+					if !ok {
+						break
+					}
 					if obj.Type().(*types.Signature).Results().Len() != 1 {
 						return nil, errors.New("multiply returning function treated as assignment consumer")
 					}
