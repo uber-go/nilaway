@@ -110,6 +110,21 @@ func parseFilePrefixes(s string) ([]string, error) {
 	return list, nil
 }
 
+// versionFlagValue rewrites a bare -V (or --V) to -V=full, the value the
+// singlechecker's version flag expects. Its help says "print version and exit",
+// so `nilaway -V` should print the version instead of failing with
+// "unsupported flag value: -V=true" (#130).
+func versionFlagValue(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i, arg := range out {
+		if arg == "-V" || arg == "--V" {
+			out[i] = "-V=full"
+		}
+	}
+	return out
+}
+
 func main() {
 	// For better UX, we lift the flags from config.Analyzer to the top level so that users can
 	// specify them without having to specify the analyzer name ("nilaway_config").
@@ -135,5 +150,6 @@ func main() {
 	flag.StringVar(&_includeErrorsInFiles, "include-errors-in-files", wd, "A comma-separated list of file prefixes to report errors, default is current working directory.")
 	flag.StringVar(&_excludeErrorsInFiles, "exclude-errors-in-files", "", "A comma-separated list of file prefixes to exclude from error reporting. This takes precedence over include-errors-in-files.")
 
+	os.Args = versionFlagValue(os.Args)
 	singlechecker.Main(Analyzer)
 }
