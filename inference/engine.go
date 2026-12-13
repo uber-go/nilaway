@@ -803,6 +803,7 @@ var gobRegisteredTypes = []any{
 	annotation.TrustedFuncNonnilRepr{},
 	annotation.FldReadRepr{},
 	annotation.FuncReturnRepr{},
+	annotation.FuncValReturnRepr{},
 	annotation.MethodReturnRepr{},
 	annotation.MethodResultReachesInterfaceRepr{},
 	annotation.InterfaceParamReachesImplementationRepr{},

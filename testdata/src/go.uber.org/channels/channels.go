@@ -844,3 +844,26 @@ func testSendRecvFuncRet() {
 
 	func(...any) {}(v1, v2)
 }
+
+// The channel of a send may be the result of calling a variable of function type (a parameter,
+// a global or a struct field) or the builtin make. The callee is then a *types.Var or a
+// *types.Builtin, not a *types.Func, which used to make the analysis panic and hide every
+// diagnostic of the package. The send is handled by the type of the channel, as a send to the
+// result of a function literal is. The dereference of `p` checks that the function is still
+// analyzed.
+
+var chanFuncGlobal func() chan string
+
+type chanFuncHolder struct {
+	f func() chan string
+}
+
+func testSendToResultOfFuncVar(chanFuncParam func() chan string, h chanFuncHolder) {
+	chanFuncParam() <- "xyz"
+	chanFuncGlobal() <- "xyz"
+	h.f() <- "xyz"
+	make(chan string, 1) <- "xyz" // the builtin make: a *types.Builtin
+
+	var p *int
+	print(*p) //want "unassigned variable `p`"
+}

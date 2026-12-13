@@ -18,6 +18,7 @@ package affiliation
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -96,140 +97,221 @@ func (a *Affiliation) computeTriggersForCastingSites(pass *analysishelper.Enhanc
 
 		// identify sites of explicit or implicit casts
 		for _, decl := range file.Decls {
-			f, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Body == nil {
+					// a bodyless declaration (e.g. func external(), implemented in assembly) has no
+					// casting sites to collect, and walking its nil body would panic
+					continue
+				}
+				a.inspectCastingSites(pass, d.Type.Results, d.Body, upstreamCache, currentCache)
+			case *ast.GenDecl:
+				// package-level declarations can also witness an affiliation, e.g. var i I = &S{}.
+				// There is no enclosing function signature here, so return statements are not
+				// matched; function literals among the values are still recursed into.
+				if d.Tok != token.VAR && d.Tok != token.CONST {
+					continue
+				}
+				a.inspectCastingSites(pass, nil, d, upstreamCache, currentCache)
 			}
+		}
+	}
+}
 
-			ast.Inspect(f, func(n ast.Node) bool {
-				switch node := n.(type) {
-				case *ast.AssignStmt:
-					// special case of n-to-1 assignment from a function with multiple returns: e.g., i1, i2 = foo(), where foo() return s1, s2
-					// note that other n-to-1 assignments (e.g. v, ok := m[k]) are handled by the loop below, since only the first LHS element is
-					// being directly assigned to in a way we care about
-					if len(node.Rhs) == 1 && len(node.Lhs) > 1 {
-						if rhsSig, ok := pass.TypesInfo.TypeOf(node.Rhs[0]).(*types.Tuple); ok && rhsSig.Len() == len(node.Lhs) {
-							for i := range node.Lhs {
-								lhsType := pass.TypesInfo.TypeOf(node.Lhs[i])
-								rhsType := rhsSig.At(i).Type()
-								a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-							}
-							return true
-						}
-					}
-					// e.g., var i I, var s *S, i = s, or more generally, i1, i2, i3 = s1, s2, s3
-					for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
+// inspectCastingSites walks a function body (a top-level declaration or an anonymous function) or a
+// package-level declaration and identifies sites of explicit or implicit casts within it. funcResults must be
+// the result field list of the function that owns the walked node, so that return statements are matched
+// against the signature of the function they actually return from; it is nil for package-level declarations,
+// which have no enclosing function signature.
+func (a *Affiliation) inspectCastingSites(pass *analysishelper.EnhancedPass, funcResults *ast.FieldList, node ast.Node, upstreamCache, currentCache *orderedmap.OrderedMap[Pair, bool]) {
+	if node == nil {
+		return
+	}
+
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			// special case of n-to-1 assignment from a function with multiple returns: e.g., i1, i2 = foo(), where foo() return s1, s2
+			// note that other n-to-1 assignments (e.g. v, ok := m[k]) are handled by the loop below, since only the first LHS element is
+			// being directly assigned to in a way we care about
+			if len(node.Rhs) == 1 && len(node.Lhs) > 1 {
+				if rhsSig, ok := pass.TypesInfo.TypeOf(node.Rhs[0]).(*types.Tuple); ok && rhsSig.Len() == len(node.Lhs) {
+					for i := range node.Lhs {
 						lhsType := pass.TypesInfo.TypeOf(node.Lhs[i])
-						rhsType := pass.TypesInfo.TypeOf(node.Rhs[i])
+						rhsType := rhsSig.At(i).Type()
 						a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
 					}
-				case *ast.ValueSpec:
-					// e.g., var i I = &S{}
-					for i := 0; i < len(node.Values); i++ {
-						lhsType := pass.TypesInfo.TypeOf(node.Type)
-						rhsType := pass.TypesInfo.TypeOf(node.Values[i])
-						a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+					return true
+				}
+			}
+			// e.g., var i I, var s *S, i = s, or more generally, i1, i2, i3 = s1, s2, s3
+			for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
+				lhsType := pass.TypesInfo.TypeOf(node.Lhs[i])
+				rhsType := pass.TypesInfo.TypeOf(node.Rhs[i])
+				a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+			}
+		case *ast.ValueSpec:
+			// e.g., var i I = &S{}
+			lhsType := pass.TypesInfo.TypeOf(node.Type)
+			if lhsType == nil {
+				// the declaration has no explicit type, so there is no declared interface to match
+				break
+			}
+			// special case of an n-to-1 declaration from a function with multiple returns: e.g.,
+			// var i1, i2 I = foo(), where foo returns s1, s2
+			if len(node.Values) == 1 && len(node.Names) > 1 {
+				if rhsSig, ok := pass.TypesInfo.TypeOf(node.Values[0]).(*types.Tuple); ok && rhsSig.Len() == len(node.Names) {
+					for i := 0; i < rhsSig.Len(); i++ {
+						a.appendTypeToTypeTriggers(lhsType, rhsSig.At(i).Type(), upstreamCache, currentCache)
 					}
-				case *ast.CallExpr:
-					// e.g., func foo(i I), foo(&S{})
-					if ident := asthelper.FuncIdentFromCallExpr(node); ident != nil {
-						if declObj := pass.TypesInfo.Uses[ident]; declObj != nil {
-							if fdecl, ok := declObj.(*types.Func); ok {
-								fsig := fdecl.Type().(*types.Signature)
-								for i := 0; i < fsig.Params().Len() && i < len(node.Args); i++ {
-									lhsType := fsig.Params().At(i).Type()          // receiver param of method declaration
-									rhsType := pass.TypesInfo.TypeOf(node.Args[i]) // caller param
-									a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-								}
+					break
+				}
+			}
+			for i := 0; i < len(node.Values); i++ {
+				rhsType := pass.TypesInfo.TypeOf(node.Values[i])
+				a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+			}
+		case *ast.CallExpr:
+			// e.g., func foo(i I), foo(&S{})
+			// the callee may be wrapped in parentheses, e.g. (T.M)(x) or (foo)(x), so unwrap it once
+			// here: both the identifier lookup and the method expression check below need the real callee
+			fun := node.Fun
+			for {
+				paren, ok := fun.(*ast.ParenExpr)
+				if !ok {
+					break
+				}
+				fun = paren.X
+			}
+			call := *node
+			call.Fun = fun
+			if ident := asthelper.FuncIdentFromCallExpr(&call); ident != nil {
+				if declObj := pass.TypesInfo.Uses[ident]; declObj != nil {
+					if fdecl, ok := declObj.(*types.Func); ok {
+						fsig := fdecl.Type().(*types.Signature)
+						// In a method expression such as T.M, the first argument is the receiver, which is not
+						// part of the declared method's parameters, so argument matching starts after it.
+						firstArg := 0
+						if sel, ok := fun.(*ast.SelectorExpr); ok {
+							if selection, ok := pass.TypesInfo.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
+								firstArg = 1
 							}
 						}
-					}
-
-					// slice is declared to be of interface type, and append function is used to add struct
-					if sliceType, ok := pass.IsSliceAppendCall(node); ok {
-						for i := 1; i < len(node.Args); i++ {
-							lhsType := sliceType.Elem()
-							rhsType := pass.TypesInfo.TypeOf(node.Args[i])
+						for i := 0; i < fsig.Params().Len() && firstArg+i < len(node.Args); i++ {
+							lhsType := fsig.Params().At(i).Type()                   // param of method declaration
+							rhsType := pass.TypesInfo.TypeOf(node.Args[firstArg+i]) // caller param
 							a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
 						}
 					}
-
-				case *ast.TypeAssertExpr:
-					// e.g., v, ok := i.(*S)
-					lhsType := pass.TypesInfo.TypeOf(node.X)
-					rhsType := pass.TypesInfo.TypeOf(node.Type)
-					a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-
-				case *ast.ReturnStmt:
-					// function signature states interface return, but the actual return is a struct
-					// e.g., m(x *A) I { return x }
-					var results = f.Type.Results
-					if results != nil {
-						funcSigResultsList := results.List
-						for i := range node.Results {
-							if i < len(funcSigResultsList) {
-								lhsType := pass.TypesInfo.TypeOf(funcSigResultsList[i].Type)
-								rhsType := pass.TypesInfo.TypeOf(node.Results[i])
-								a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-							}
-						}
-					}
-
-				case *ast.CompositeLit:
-					switch nodeType := node.Type.(type) {
-					case *ast.ArrayType:
-						// A slice (or array) declared of type interface, and initialized with a struct
-						// e.g., _ = []I{&S{}}
-						// TODO: currently, nested composite literal for ArrayType is not supported (e.g., _ = [][]I{{&A1{}}}).
-						//  Tracked in issue #46.
-						lhsType := pass.TypesInfo.TypeOf(nodeType.Elt)
-						for _, elt := range node.Elts {
-							a.appendTypeToTypeTriggers(lhsType, pass.TypesInfo.TypeOf(elt), upstreamCache, currentCache)
-						}
-					case *ast.MapType:
-						// Key, value, or both of a map declared of type interface, and initialized with a struct
-						// e.g., _ = map[int]I{0: &S{}}
-						keyType := pass.TypesInfo.TypeOf(nodeType.Key)
-						valueType := pass.TypesInfo.TypeOf(nodeType.Value)
-						for _, elt := range node.Elts {
-							if kv, ok := elt.(*ast.KeyValueExpr); ok {
-								a.appendTypeToTypeTriggers(keyType, pass.TypesInfo.TypeOf(kv.Key), upstreamCache, currentCache)
-								a.appendTypeToTypeTriggers(valueType, pass.TypesInfo.TypeOf(kv.Value), upstreamCache, currentCache)
-							}
-						}
-					case *ast.Ident:
-						// A struct field (embedded or explicit) declared of type interface, and initialized with a struct
-						// e.g., var i I = S{t:&T{}}, where `type S struct { t J }`. (Here I and J are interfaces,
-						// and S and T are structs implementing them, respectively.)
-						// Similarly, embedding is also supported. E.g., var i I = &S{&T{}}, where `type S struct { J }`.
-						for i, elt := range node.Elts {
-							var lhsType, rhsType types.Type
-							if kv, ok := elt.(*ast.KeyValueExpr); ok {
-								// In this case the initialization is key-value based. E.g. s = &S{t: &T{}}
-								lhsType = pass.TypesInfo.TypeOf(kv.Key)
-								rhsType = pass.TypesInfo.TypeOf(kv.Value)
-							} else {
-								// In this case the initialization is serial. E.g. s = &S{&T{}}
-								if sObj := typeshelper.AsDeeplyStruct(pass.TypesInfo.TypeOf(node)); sObj != nil {
-									lhsType = sObj.Field(i).Type()
-									rhsType = pass.TypesInfo.TypeOf(elt)
-								}
-							}
-							if lhsType != nil && rhsType != nil {
-								a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
-							}
-						}
-					}
-				case *ast.FuncLit:
-					// TODO: Nilability analysis support for anonymous functions is currently not
-					//       implemented (tracked in issue #52), so here we completely skip
-					//       the affiliation analysis for them.
-					return false
 				}
-				return true
-			})
+			}
+
+			// slice is declared to be of interface type, and append function is used to add struct
+			if sliceType, ok := pass.IsSliceAppendCall(node); ok {
+				for i := 1; i < len(node.Args); i++ {
+					lhsType := sliceType.Elem()
+					rhsType := pass.TypesInfo.TypeOf(node.Args[i])
+					a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+				}
+			}
+
+		case *ast.TypeAssertExpr:
+			// e.g., v, ok := i.(*S)
+			lhsType := pass.TypesInfo.TypeOf(node.X)
+			rhsType := pass.TypesInfo.TypeOf(node.Type)
+			a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+
+		case *ast.ReturnStmt:
+			// function signature states interface return, but the actual return is a struct
+			// e.g., m(x *A) I { return x }
+			if funcResults == nil {
+				break
+			}
+			// Flatten the declared results first: a single field may declare several results, as in
+			// func f() (a, b I), and the return expressions are matched position by position.
+			declared := make([]types.Type, 0, len(funcResults.List))
+			for _, fld := range funcResults.List {
+				n := len(fld.Names)
+				if n == 0 {
+					n = 1
+				}
+				t := pass.TypesInfo.TypeOf(fld.Type)
+				for i := 0; i < n; i++ {
+					declared = append(declared, t)
+				}
+			}
+			// A single return expression may carry a tuple, e.g. return f() where f returns several values.
+			if len(node.Results) == 1 && len(declared) > 1 {
+				if tup, ok := pass.TypesInfo.TypeOf(node.Results[0]).(*types.Tuple); ok && tup.Len() == len(declared) {
+					for i := range declared {
+						a.appendTypeToTypeTriggers(declared[i], tup.At(i).Type(), upstreamCache, currentCache)
+					}
+					break
+				}
+			}
+			for i := range node.Results {
+				if i < len(declared) {
+					a.appendTypeToTypeTriggers(declared[i], pass.TypesInfo.TypeOf(node.Results[i]), upstreamCache, currentCache)
+				}
+			}
+
+		case *ast.CompositeLit:
+			switch nodeType := node.Type.(type) {
+			case *ast.ArrayType:
+				// A slice (or array) declared of type interface, and initialized with a struct
+				// e.g., _ = []I{&S{}}
+				// TODO: currently, nested composite literal for ArrayType is not supported (e.g., _ = [][]I{{&A1{}}}).
+				//  Tracked in issue #46.
+				lhsType := pass.TypesInfo.TypeOf(nodeType.Elt)
+				for _, elt := range node.Elts {
+					a.appendTypeToTypeTriggers(lhsType, pass.TypesInfo.TypeOf(elt), upstreamCache, currentCache)
+				}
+			case *ast.MapType:
+				// Key, value, or both of a map declared of type interface, and initialized with a struct
+				// e.g., _ = map[int]I{0: &S{}}
+				keyType := pass.TypesInfo.TypeOf(nodeType.Key)
+				valueType := pass.TypesInfo.TypeOf(nodeType.Value)
+				for _, elt := range node.Elts {
+					if kv, ok := elt.(*ast.KeyValueExpr); ok {
+						a.appendTypeToTypeTriggers(keyType, pass.TypesInfo.TypeOf(kv.Key), upstreamCache, currentCache)
+						a.appendTypeToTypeTriggers(valueType, pass.TypesInfo.TypeOf(kv.Value), upstreamCache, currentCache)
+					}
+				}
+			case *ast.Ident:
+				// A struct field (embedded or explicit) declared of type interface, and initialized with a struct
+				// e.g., var i I = S{t:&T{}}, where `type S struct { t J }`. (Here I and J are interfaces,
+				// and S and T are structs implementing them, respectively.)
+				// Similarly, embedding is also supported. E.g., var i I = &S{&T{}}, where `type S struct { J }`.
+				for i, elt := range node.Elts {
+					var lhsType, rhsType types.Type
+					if kv, ok := elt.(*ast.KeyValueExpr); ok {
+						// In this case the initialization is key-value based. E.g. s = &S{t: &T{}}
+						lhsType = pass.TypesInfo.TypeOf(kv.Key)
+						rhsType = pass.TypesInfo.TypeOf(kv.Value)
+					} else {
+						// In this case the initialization is serial. E.g. s = &S{&T{}}
+						if sObj := typeshelper.AsDeeplyStruct(pass.TypesInfo.TypeOf(node)); sObj != nil {
+							lhsType = sObj.Field(i).Type()
+							rhsType = pass.TypesInfo.TypeOf(elt)
+						}
+					}
+					if lhsType != nil && rhsType != nil {
+						a.appendTypeToTypeTriggers(lhsType, rhsType, upstreamCache, currentCache)
+					}
+				}
+			}
+		case *ast.FuncLit:
+			// Affiliation analysis for anonymous functions follows the experimental anonymous
+			// function support: when enabled (tracked in issue #52), we recurse into the
+			// function literal and match its return statements against its own signature;
+			// otherwise the literal is skipped entirely.
+			if a.conf.ExperimentalAnonymousFuncEnable {
+				a.inspectCastingSites(pass, node.Type.Results, node.Body, upstreamCache, currentCache)
+			}
+			return false
 		}
-	}
+		return true
+	})
 }
 
 // computeTriggersForTypes finds corresponding concrete implementation and their declared methods and populates them in a map
