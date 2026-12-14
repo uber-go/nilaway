@@ -1190,11 +1190,29 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 					if node.Tok == token.DEFINE {
 						if variable, ok := info.Defs[ident].(*types.Var); ok && len(node.Lhs) == len(node.Rhs) {
 							record(variable, node.Rhs[i])
+						} else if variable, ok := info.Uses[ident].(*types.Var); ok {
+							// a short variable declaration may reuse a variable that already exists, which
+							// assigns to it rather than declaring a new one
+							reassigned[variable] = struct{}{}
 						}
 						continue
 					}
 					if variable, ok := info.Uses[ident].(*types.Var); ok {
 						reassigned[variable] = struct{}{}
+					}
+				}
+			case *ast.RangeStmt:
+				// `for _, f = range ...` assigns to the variables in the key and value positions
+				if node.Tok == token.ASSIGN {
+					for _, expr := range [...]ast.Expr{node.Key, node.Value} {
+						if expr == nil {
+							continue
+						}
+						if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+							if variable, ok := info.Uses[ident].(*types.Var); ok {
+								reassigned[variable] = struct{}{}
+							}
+						}
 					}
 				}
 			case *ast.ValueSpec:
