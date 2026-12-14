@@ -1153,6 +1153,25 @@ func getFuncLitFromAssignment(ident *ast.Ident) *ast.FuncLit {
 	return nil
 }
 
+// funcValueDeclaration records a function value variable and the identifier its declaration
+// initializes it with.
+type funcValueDeclaration struct {
+	variable *types.Var
+	target   *ast.Ident
+}
+
+// isStaticFuncValueTarget reports whether the declaration initializes the variable with a declared
+// function that is not a method, and whether the variable cannot be assigned anywhere else. An
+// exported package-level variable can be assigned by an importing package, so its initializer is
+// not the only value it can hold.
+func isStaticFuncValueTarget(info *types.Info, variable *types.Var, target *ast.Ident) bool {
+	if pkg := variable.Pkg(); pkg != nil && variable.Parent() == pkg.Scope() && variable.Exported() {
+		return false
+	}
+	function, ok := info.Uses[target].(*types.Func)
+	return ok && function.Signature().Recv() == nil
+}
+
 // funcValueTargets returns the function value variables of the package that are statically known to
 // hold a declared function, mapped to the identifier of that function. A variable qualifies when its
 // declaration initializes it directly with a declared function (e.g. `var ProcessFunc = process`, or
@@ -1164,22 +1183,16 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 		return targets
 	}
 
-	info := r.Pass().TypesInfo
-	candidates := make(map[*types.Var]*ast.Ident)
-	reassigned := make(map[*types.Var]struct{})
+	// The walk below runs in closures, so it only appends to slices: appending to a nil slice is
+	// safe, while writing to a captured map from a closure is a nil map write as far as the
+	// analysis of the closure itself can tell.
+	var declarations []funcValueDeclaration
+	var reassignments []*types.Var
 
+	info := r.Pass().TypesInfo
 	record := func(variable *types.Var, value ast.Expr) {
-		// an exported package-level variable can be assigned by an importing package, so its
-		// initializer is not the only value it can hold
-		if pkg := variable.Pkg(); pkg != nil && variable.Parent() == pkg.Scope() && variable.Exported() {
-			return
-		}
-		ident, ok := ast.Unparen(value).(*ast.Ident)
-		if !ok {
-			return
-		}
-		if function, ok := info.Uses[ident].(*types.Func); ok && function.Signature().Recv() == nil {
-			candidates[variable] = ident
+		if ident, ok := ast.Unparen(value).(*ast.Ident); ok {
+			declarations = append(declarations, funcValueDeclaration{variable: variable, target: ident})
 		}
 	}
 
@@ -1198,12 +1211,12 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 						} else if variable, ok := info.Uses[ident].(*types.Var); ok {
 							// a short variable declaration may reuse a variable that already exists, which
 							// assigns to it rather than declaring a new one
-							reassigned[variable] = struct{}{}
+							reassignments = append(reassignments, variable)
 						}
 						continue
 					}
 					if variable, ok := info.Uses[ident].(*types.Var); ok {
-						reassigned[variable] = struct{}{}
+						reassignments = append(reassignments, variable)
 					}
 				}
 			case *ast.RangeStmt:
@@ -1215,7 +1228,7 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 						}
 						if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
 							if variable, ok := info.Uses[ident].(*types.Var); ok {
-								reassigned[variable] = struct{}{}
+								reassignments = append(reassignments, variable)
 							}
 						}
 					}
@@ -1234,7 +1247,7 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 				if node.Op == token.AND {
 					if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok {
 						if variable, ok := info.Uses[ident].(*types.Var); ok {
-							reassigned[variable] = struct{}{}
+							reassignments = append(reassignments, variable)
 						}
 					}
 				}
@@ -1243,12 +1256,23 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 		})
 	}
 
-	for variable := range reassigned {
-		delete(candidates, variable)
+	reassigned := make(map[*types.Var]struct{}, len(reassignments))
+	for _, variable := range reassignments {
+		reassigned[variable] = struct{}{}
 	}
 
-	r.functionContext.funcValueTargets = candidates
-	return candidates
+	targets := make(map[*types.Var]*ast.Ident, len(declarations))
+	for _, declaration := range declarations {
+		if _, ok := reassigned[declaration.variable]; ok {
+			continue
+		}
+		if isStaticFuncValueTarget(info, declaration.variable, declaration.target) {
+			targets[declaration.variable] = declaration.target
+		}
+	}
+
+	r.functionContext.funcValueTargets = targets
+	return targets
 }
 
 // LiftFromPath takes a `path` of assertion nodes, and searches for it in the assertion tree rooted
