@@ -915,17 +915,29 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			}
 		}
 
-		if fun := getFuncIdent(expr, &r.functionContext); fun != nil && r.isFunc(fun) {
+		callee := getFuncIdent(expr, &r.functionContext)
+		if callee != nil && !r.isFunc(callee) {
+			// A call through a function value that is statically known to hold a declared function
+			// (e.g. `var ProcessFunc = process` followed by `ProcessFunc(x)`) is analyzed as a call
+			// to that function, so its arguments are consumed against its parameter annotations.
+			if variable, ok := r.ObjectOf(callee).(*types.Var); ok {
+				if target, ok := r.funcValueTargets()[variable]; ok {
+					callee = target
+				}
+			}
+		}
+
+		if callee != nil && r.isFunc(callee) {
 			// here we have found a call to a function whose declaration we have access to,
 			// so we can mark its arguments as consumed
-			consumeArg = consumeArgTrigger(r.ObjectOf(fun).(*types.Func))
+			consumeArg = consumeArgTrigger(r.ObjectOf(callee).(*types.Func))
 
 			if r.functionContext.functionConfig.EnableStructInitCheck {
 				// Add Productions for struct field params
-				r.addProductionForFuncCallArgAndReceiverFields(expr, fun)
+				r.addProductionForFuncCallArgAndReceiverFields(expr, callee)
 
 				// Add Consumptions for struct field params
-				r.addConsumptionsForArgAndReceiverFields(expr, fun)
+				r.addConsumptionsForArgAndReceiverFields(expr, callee)
 			}
 
 		} else {
@@ -1139,6 +1151,81 @@ func getFuncLitFromAssignment(ident *ast.Ident) *ast.FuncLit {
 	}
 
 	return nil
+}
+
+// funcValueTargets returns the function value variables of the package that are statically known to
+// hold a declared function, mapped to the identifier of that function. A variable qualifies when its
+// declaration initializes it directly with a declared function (e.g. `var ProcessFunc = process`, or
+// `f := process`), the function is not a method (so the call signature matches its parameters), and
+// the variable is never reassigned or address-taken anywhere in the package, so the initializer is
+// the only value it can hold.
+func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
+	if targets := r.functionContext.funcValueTargets; targets != nil {
+		return targets
+	}
+
+	info := r.Pass().TypesInfo
+	candidates := make(map[*types.Var]*ast.Ident)
+	reassigned := make(map[*types.Var]struct{})
+
+	record := func(variable *types.Var, value ast.Expr) {
+		ident, ok := ast.Unparen(value).(*ast.Ident)
+		if !ok {
+			return
+		}
+		if function, ok := info.Uses[ident].(*types.Func); ok && function.Signature().Recv() == nil {
+			candidates[variable] = ident
+		}
+	}
+
+	for _, file := range r.Pass().Files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					ident, ok := ast.Unparen(lhs).(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if node.Tok == token.DEFINE {
+						if variable, ok := info.Defs[ident].(*types.Var); ok && len(node.Lhs) == len(node.Rhs) {
+							record(variable, node.Rhs[i])
+						}
+						continue
+					}
+					if variable, ok := info.Uses[ident].(*types.Var); ok {
+						reassigned[variable] = struct{}{}
+					}
+				}
+			case *ast.ValueSpec:
+				if len(node.Names) != len(node.Values) {
+					break
+				}
+				for i, name := range node.Names {
+					if variable, ok := info.Defs[name].(*types.Var); ok {
+						record(variable, node.Values[i])
+					}
+				}
+			case *ast.UnaryExpr:
+				// a variable whose address is taken can be assigned through the pointer
+				if node.Op == token.AND {
+					if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok {
+						if variable, ok := info.Uses[ident].(*types.Var); ok {
+							reassigned[variable] = struct{}{}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	for variable := range reassigned {
+		delete(candidates, variable)
+	}
+
+	r.functionContext.funcValueTargets = candidates
+	return candidates
 }
 
 // LiftFromPath takes a `path` of assertion nodes, and searches for it in the assertion tree rooted
