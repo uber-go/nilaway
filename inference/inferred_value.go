@@ -34,7 +34,6 @@ import (
 // to indicate the state of multi-package inference between packages.
 type InferredVal interface {
 	isInferredVal()
-	copy() InferredVal
 }
 
 // An DeterminedVal placed on annotation site X in an InferredMap indicates that site X
@@ -48,8 +47,6 @@ type DeterminedVal struct {
 }
 
 func (e *DeterminedVal) isInferredVal() {}
-
-func (e *DeterminedVal) copy() InferredVal { return &DeterminedVal{Bool: e.Bool} }
 
 // An UndeterminedVal placed on annotation site X in an InferredMap indicates that we
 // have witnessed at least one assertion about site X, but those assertions do not fix a nilability to
@@ -73,81 +70,104 @@ type UndeterminedVal struct {
 	Implicates *orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger]
 }
 
-func (e *UndeterminedVal) copy() InferredVal {
-	copySitesWithAssertions := func(s *orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger]) *orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger] {
-		out := orderedmap.New[primitiveSite, primitiveFullTrigger]()
-		for _, p := range s.Pairs {
-			site, trigger := p.Key, p.Value
-			out.Store(site, trigger)
-		}
-		return out
-	}
+func (e *UndeterminedVal) isInferredVal() {}
 
-	return &UndeterminedVal{
-		Implicants: copySitesWithAssertions(e.Implicants),
-		Implicates: copySitesWithAssertions(e.Implicates),
+// upstreamSnapshot is a lightweight, value-type summary of an InferredVal captured at the end of
+// Engine.ObserveUpstream so that InferredMap.Export can compute incremental diffs without
+// deep-copying OrderedMaps.
+//
+// This relies on the following append-only invariants:
+//   - orderedmap.OrderedMap has no delete or reorder operations: Store only overwrites values for
+//     existing keys in place or appends new keys to the tail of Pairs.
+//   - InferredMap.StoreImplication mutates existing *UndeterminedVal maps in place and never
+//     replaces an *UndeterminedVal with a fresh instance.
+//   - InferredMap.upstreamMapping is never gob-encoded and is only used for key membership /
+//     iteration (Export, chooseSitesToForward) and inferredValDiff.
+//
+// Consequently, for an undetermined site that remains undetermined at Export time, Pairs[:oldLen]
+// contains exactly the edges already known upstream and Pairs[oldLen:] contains exactly the newly
+// added edges in insertion order.
+type upstreamSnapshot struct {
+	determined    bool
+	determinedVal bool
+	implicantsLen int
+	implicatesLen int
+}
+
+func snapshotInferredVal(val InferredVal) upstreamSnapshot {
+	switch v := val.(type) {
+	case *DeterminedVal:
+		return upstreamSnapshot{
+			determined:    true,
+			determinedVal: v.Bool.Val(),
+		}
+	case *UndeterminedVal:
+		return upstreamSnapshot{
+			implicantsLen: len(v.Implicants.Pairs),
+			implicatesLen: len(v.Implicates.Pairs),
+		}
+	default:
+		panic(fmt.Sprintf("ERROR: unrecognized InferredVal: %T", val))
 	}
 }
 
-func (e *UndeterminedVal) isInferredVal() {}
-
-// inferredValDiff determines the incremental information that should be exported
-// if `old` was already observed as the InferredVal for a given AnnotationSite,
-// and `new` is determined to be a new value that should now replace that old value.
-// If the `new` value does not supersede the old value, i.e. overwriting one DeterminedVal
-// with a CONFLICTING DeterminedVal, a panic is thrown to indicate failure in programming logic.
-// Some notable cases here include replacing an UndeterminedVal with an DeterminedVal,
-// in which case we just export the DeterminedVal as the incremental update, and
-// replacing an UndeterminedVal with an UndeterminedVal with more edges, in which case
-// we just export an UndeterminedVal containing exactly the new edges - this ensures that
-// merging the incremental update and the existing upstream information yields the value `new`
-// for sue by downstream packages.
-// Additionally, a boolean flag is returned indicating whether there is new information to be
-// incrementally exported at all!
-// Summarizing output behavior: if `new` does not supersede `old`, the function panics
-// if `new` strictly supersedes `old`, (diff, true) is returned
-// if `new` offers the same information as `old`, (garbage, false) is returned.
-func inferredValDiff(newVal, oldVal InferredVal) (InferredVal, bool) {
+// inferredValDiff determines the incremental information that should be exported when `snap`
+// summarizes the upstream InferredVal for a given annotation site and `newVal` is the current
+// value at Export time.
+//
+// If `newVal` does not supersede `snap` (e.g., overwriting a DeterminedVal with a conflicting
+// DeterminedVal, regressing a DeterminedVal to an UndeterminedVal, or shrinking an
+// UndeterminedVal's edge list below the snapshotted prefix length), the function panics.
+//
+// Notable cases:
+//   - Undetermined snapshot -> *DeterminedVal: exports `newVal` directly as (val, true).
+//   - Undetermined snapshot -> *UndeterminedVal: only scans the appended tails Pairs[oldLen:] for
+//     Implicants and Implicates. If both tails are empty, returns (nil, false) without allocating;
+//     otherwise returns an *UndeterminedVal containing only the newly added edges in insertion
+//     order.
+//   - Determined snapshot -> agreeing *DeterminedVal: returns (nil, false).
+func inferredValDiff(newVal InferredVal, snap upstreamSnapshot) (InferredVal, bool) {
 	noSupersede := func() {
-		panic(fmt.Sprintf("ERROR: new value %s does not supersede old value %s", newVal, oldVal))
-	}
-
-	sitesWithAssertionsDiff := func(newMap, oldMap *orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger]) (*orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger], bool) {
-		diff := orderedmap.New[primitiveSite, primitiveFullTrigger]()
-		diffNonempty := false
-		for _, p := range newMap.Pairs {
-			site, trigger := p.Key, p.Value
-			if _, oldPresent := oldMap.Load(site); !oldPresent {
-				diff.Store(site, trigger)
-				diffNonempty = true
-			}
-		}
-		return diff, diffNonempty
+		panic(fmt.Sprintf("ERROR: new value %v does not supersede upstream snapshot %+v", newVal, snap))
 	}
 
 	switch val := newVal.(type) {
 	case *DeterminedVal:
-		switch old := oldVal.(type) {
-		case *DeterminedVal:
-			if val.Bool.Val() != old.Bool.Val() {
+		if snap.determined {
+			if val.Bool.Val() != snap.determinedVal {
 				noSupersede()
 			}
 			return nil, false
-		case *UndeterminedVal:
-			return val, true
 		}
+		return val, true
 	case *UndeterminedVal:
-		switch old := oldVal.(type) {
-		case *DeterminedVal:
+		if snap.determined {
 			noSupersede()
-		case *UndeterminedVal:
-			implicants, implicantsDiffs := sitesWithAssertionsDiff(val.Implicants, old.Implicants)
-			implicates, implicatesDiffs := sitesWithAssertionsDiff(val.Implicates, old.Implicates)
-			return &UndeterminedVal{
-				Implicants: implicants,
-				Implicates: implicates,
-			}, implicantsDiffs || implicatesDiffs
 		}
+		if len(val.Implicants.Pairs) < snap.implicantsLen || len(val.Implicates.Pairs) < snap.implicatesLen {
+			panic(fmt.Sprintf(
+				"ERROR: undetermined value shrank below upstream snapshot: implicants %d < %d, implicates %d < %d",
+				len(val.Implicants.Pairs), snap.implicantsLen,
+				len(val.Implicates.Pairs), snap.implicatesLen,
+			))
+		}
+		implicantsTail := val.Implicants.Pairs[snap.implicantsLen:]
+		implicatesTail := val.Implicates.Pairs[snap.implicatesLen:]
+		if len(implicantsTail) == 0 && len(implicatesTail) == 0 {
+			return nil, false
+		}
+		copyTail := func(tail []*orderedmap.Pair[primitiveSite, primitiveFullTrigger]) *orderedmap.OrderedMap[primitiveSite, primitiveFullTrigger] {
+			diff := orderedmap.New[primitiveSite, primitiveFullTrigger]()
+			for _, p := range tail {
+				diff.Store(p.Key, p.Value)
+			}
+			return diff
+		}
+		return &UndeterminedVal{
+			Implicants: copyTail(implicantsTail),
+			Implicates: copyTail(implicatesTail),
+		}, true
+	default:
+		panic(fmt.Sprintf("ERROR: unrecognized InferredVal: %T", newVal))
 	}
-	panic(fmt.Sprintf("ERROR: unrecognized InferredAnnotationVals: %T, %T", newVal, oldVal))
 }
