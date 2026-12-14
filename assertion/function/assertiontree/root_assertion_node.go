@@ -1169,6 +1169,11 @@ func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
 	reassigned := make(map[*types.Var]struct{})
 
 	record := func(variable *types.Var, value ast.Expr) {
+		// an exported package-level variable can be assigned by an importing package, so its
+		// initializer is not the only value it can hold
+		if pkg := variable.Pkg(); pkg != nil && variable.Parent() == pkg.Scope() && variable.Exported() {
+			return
+		}
 		ident, ok := ast.Unparen(value).(*ast.Ident)
 		if !ok {
 			return
