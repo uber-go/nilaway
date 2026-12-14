@@ -1,0 +1,96 @@
+//  Copyright (c) 2023 Uber Technologies, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/*
+This is a test for checking that a call through a function value which is statically known to hold a
+declared function (e.g. a package-level variable initialized with a function, or a local variable
+initialized with one) is analyzed as a call to that function, so nilability flows into the callee's
+parameters. Function values that cannot be resolved, or that may be reassigned, keep the previous
+behaviour and are not analyzed.
+*/
+
+package functionvalue
+
+type config struct {
+	value string
+}
+
+// accessedPackageVarParam is reported when a caller reaches it through a function value held in a
+// package-level variable
+func accessedPackageVarParam(cfg *config) {
+	_ = cfg.value //want "accessed field"
+}
+
+var packageFuncValue = accessedPackageVarParam
+
+func callThroughPackageVar(cfg *config) {
+	packageFuncValue(cfg)
+}
+
+func usePackageVar() {
+	callThroughPackageVar(nil)
+}
+
+// accessedLocalVarParam is reported when a caller reaches it through a local function value
+func accessedLocalVarParam(cfg *config) {
+	_ = cfg.value //want "accessed field"
+}
+
+func callThroughLocalVar(cfg *config) {
+	fn := accessedLocalVarParam
+	fn(cfg)
+}
+
+func useLocalVar() {
+	callThroughLocalVar(nil)
+}
+
+// a function value that is reassigned somewhere in the package may not hold the function it was
+// declared with, so calls through it are left alone
+func accessedReassignedParam(cfg *config) {
+	_ = cfg.value
+}
+
+func safeParam(cfg *config) {
+	if cfg != nil {
+		_ = cfg.value
+	}
+}
+
+var reassignedFuncValue = accessedReassignedParam
+
+func reassign() {
+	reassignedFuncValue = safeParam
+}
+
+func callThroughReassignedVar(cfg *config) {
+	reassignedFuncValue(cfg)
+}
+
+func useReassignedVar() {
+	callThroughReassignedVar(nil)
+}
+
+// a function value received as a parameter has no known target, so it is left alone
+func accessedParamParam(cfg *config) {
+	_ = cfg.value
+}
+
+func callThroughParam(fn func(*config), cfg *config) {
+	fn(cfg)
+}
+
+func useParam() {
+	callThroughParam(accessedParamParam, nil)
+}
