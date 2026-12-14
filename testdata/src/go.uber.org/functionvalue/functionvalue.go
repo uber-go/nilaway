@@ -94,3 +94,19 @@ func callThroughParam(fn func(*config), cfg *config) {
 func useParam() {
 	callThroughParam(accessedParamParam, nil)
 }
+
+// an exported package-level variable can be reassigned by an importing package, so its
+// initializer is not the only value it can hold and calls through it are left alone
+func accessedExportedParam(cfg *config) {
+	_ = cfg.value
+}
+
+var ExportedFuncValue = accessedExportedParam
+
+func callThroughExportedVar(cfg *config) {
+	ExportedFuncValue(cfg)
+}
+
+func useExportedVar() {
+	callThroughExportedVar(nil)
+}
