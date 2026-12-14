@@ -92,3 +92,38 @@ func TestVersionFlagTakesNoValue(t *testing.T) {
 		})
 	}
 }
+
+// The driver's own value flags are registered after the rewrite runs, so they
+// have to be named, and these cases go through the production lookup.
+func TestVersionFlagAfterDriverValueFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "-V after -cpuprofile and its file",
+			args: []string{"nilaway", "-cpuprofile", "cpu.out", "-V"},
+			want: []string{"nilaway", "-cpuprofile", "cpu.out", "-V=full"},
+		},
+		{
+			name: "-V is the value of -memprofile",
+			args: []string{"nilaway", "-memprofile", "-V", "./pkg"},
+			want: []string{"nilaway", "-memprofile", "-V", "./pkg"},
+		},
+		{
+			name: "-V after -trace and its file",
+			args: []string{"nilaway", "-trace", "trace.out", "-V", "./..."},
+			want: []string{"nilaway", "-trace", "trace.out", "-V=full", "./..."},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := versionFlagValue(tt.args); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("versionFlagValue(%q) = %q, want %q", tt.args, got, tt.want)
+			}
+		})
+	}
+}

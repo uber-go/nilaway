@@ -142,10 +142,26 @@ func rewriteVersionFlag(args []string, takesValue func(name string) bool) []stri
 	return out
 }
 
+// driverValueFlags take a value and are registered by the singlechecker after
+// this rewrite runs, so flag.Lookup cannot answer for them yet. Without them,
+// `nilaway -cpuprofile cpu.out -V` stopped at cpu.out and left -V alone, and
+// `nilaway -cpuprofile -V ./pkg` rewrote the profile file name it passes.
+var driverValueFlags = map[string]bool{
+	"c":          true,
+	"cpuprofile": true,
+	"debug":      true,
+	"memprofile": true,
+	"tags":       true,
+	"trace":      true,
+}
+
 // flagTakesValue reports whether the registered flag named name wants a value.
 // An unknown flag is treated as a boolean, because only a registered flag can
 // answer.
 func flagTakesValue(name string) bool {
+	if driverValueFlags[name] {
+		return true
+	}
 	f := flag.Lookup(name)
 	if f == nil {
 		return false
