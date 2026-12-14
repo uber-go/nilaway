@@ -115,14 +115,43 @@ func parseFilePrefixes(s string) ([]string, error) {
 // so `nilaway -V` should print the version instead of failing with
 // "unsupported flag value: -V=true" (#130).
 func versionFlagValue(args []string) []string {
-	out := make([]string, len(args))
-	copy(out, args)
-	for i, arg := range out {
-		if arg == "-V" || arg == "--V" {
+	return rewriteVersionFlag(args, flagTakesValue)
+}
+
+// rewriteVersionFlag rewrites a bare -V to -V=full only where -V is a flag: it
+// stops at "--" or at the first argument that is not a flag, and it steps over
+// the value of a flag that takes one. So `nilaway ./pkg -V`, `nilaway -- -V`
+// and `nilaway -include-pkgs -V ./...` are left alone.
+func rewriteVersionFlag(args []string, takesValue func(name string) bool) []string {
+	out := append([]string(nil), args...)
+	for i := 1; i < len(out); i++ {
+		arg := out[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			// Flag parsing stops here, so nothing after it is a flag.
+			break
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "V" && !hasValue {
 			out[i] = "-V=full"
+			continue
+		}
+		if !hasValue && takesValue(name) {
+			i++ // This argument is the flag's value, not a flag.
 		}
 	}
 	return out
+}
+
+// flagTakesValue reports whether the registered flag named name wants a value.
+// An unknown flag is treated as a boolean, because only a registered flag can
+// answer.
+func flagTakesValue(name string) bool {
+	f := flag.Lookup(name)
+	if f == nil {
+		return false
+	}
+	bf, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !bf.IsBoolFlag()
 }
 
 func main() {

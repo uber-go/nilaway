@@ -19,6 +19,12 @@ import (
 	"testing"
 )
 
+// valueFlags is the set of flags that take a value in the tests below. The real
+// set comes from the flag package once the flags are registered.
+func valueFlags(name string) bool {
+	return name == "include-pkgs"
+}
+
 func TestVersionFlagTakesNoValue(t *testing.T) {
 	t.Parallel()
 
@@ -52,11 +58,36 @@ func TestVersionFlagTakesNoValue(t *testing.T) {
 			args: []string{"nilaway", "-all", "./..."},
 			want: []string{"nilaway", "-all", "./..."},
 		},
+		{
+			name: "-V after --",
+			args: []string{"nilaway", "--", "-V"},
+			want: []string{"nilaway", "--", "-V"},
+		},
+		{
+			name: "-V after a package, where flag parsing has stopped",
+			args: []string{"nilaway", "./pkg", "-V"},
+			want: []string{"nilaway", "./pkg", "-V"},
+		},
+		{
+			name: "-V as the value of another flag",
+			args: []string{"nilaway", "-include-pkgs", "-V", "./..."},
+			want: []string{"nilaway", "-include-pkgs", "-V", "./..."},
+		},
+		{
+			name: "-V is a flag when the flag before it carries its value inline",
+			args: []string{"nilaway", "-include-pkgs=pkg", "-V", "./..."},
+			want: []string{"nilaway", "-include-pkgs=pkg", "-V=full", "./..."},
+		},
+		{
+			name: "-V after a boolean flag",
+			args: []string{"nilaway", "-all", "-V", "./..."},
+			want: []string{"nilaway", "-all", "-V=full", "./..."},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := versionFlagValue(tt.args); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("versionFlagValue(%q) = %q, want %q", tt.args, got, tt.want)
+			if got := rewriteVersionFlag(tt.args, valueFlags); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rewriteVersionFlag(%q) = %q, want %q", tt.args, got, tt.want)
 			}
 		})
 	}
