@@ -234,6 +234,46 @@ func m13errVarUnchecked() *int {
 	return t.aptr.ptr //want "accessed field `ptr`"
 }
 
+// A bare return with an untouched named error succeeds. The caller observes the
+// fields of the named result as they were at the return.
+func namedEmpty() (a *A11, err error) {
+	a = &A11{}
+	return
+}
+
+func namedInitialized() (a *A11, err error) {
+	a = &A11{}
+	a.aptr = new(leaf)
+	return
+}
+
+func namedFailure() (a *A11, err error) {
+	a = &A11{}
+	err = errors.New("boom")
+	return
+}
+
+func namedDeferredFailure() (a *A11, err error) {
+	a = &A11{}
+	defer func() { err = errors.New("boom") }()
+	return
+}
+
+func checkNamedResults() {
+	if a, err := namedEmpty(); err == nil {
+		print(a.aptr.ptr) //want "field `aptr` of result 0 of `namedEmpty`"
+	}
+	if a, err := namedInitialized(); err == nil {
+		print(a.aptr.ptr)
+	}
+	if a, err := namedFailure(); err == nil {
+		print(a.aptr.ptr)
+	}
+	if a, err := namedDeferredFailure(); err == nil {
+		print(a.aptr.ptr)
+	}
+}
+
 // Parameter sources on an error path must not affect the checked success result.
 func paramFieldOnlyOnError(p *leaf) (*A11, error) {
 	if dummy() {

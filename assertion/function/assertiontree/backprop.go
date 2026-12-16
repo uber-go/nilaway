@@ -158,8 +158,9 @@ func backpropAcrossReturn(rootNode *RootAssertionNode, node *ast.ReturnStmt) err
 		rootNode.addConsumptionsForFieldsOfParams()
 	}
 
-	if rootNode.functionContext.functionConfig.EnableStructInitV2 {
-		rootNode.bindReturnFieldsToContext(node)
+	// Bare returns are bound in computeAndConsumeResults after expanding the named results.
+	if rootNode.functionContext.functionConfig.EnableStructInitV2 && len(node.Results) > 0 {
+		rootNode.bindReturnFieldsToContext(node.Results, false /* isNamedReturn */)
 	}
 
 	if len(node.Results) == 1 {
