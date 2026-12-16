@@ -147,6 +147,37 @@ func f() {
 	}, truths)
 }
 
+func TestCollectGroundTruthsSkipsExcludedFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, "pkg", name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+	}
+	write("included.go", `package pkg
+
+func f() {
+	println() // want "included"
+}
+`)
+	// The constraint never holds, and the body does not parse: the file must be skipped
+	// before it is parsed, as it would be on a toolchain older than the file needs.
+	write("excluded.go", `//go:build never
+
+package pkg
+
+func (T) g[U any]() { // want "excluded"
+`)
+
+	truths, err := CollectGroundTruths(dir)
+	require.NoError(t, err)
+	require.Equal(t, map[Position][]*regexp.Regexp{
+		{Filename: "pkg/included.go", Line: 4}: {regexp.MustCompile("included")},
+	}, truths)
+}
+
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }

@@ -20,6 +20,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -57,6 +58,15 @@ func CollectGroundTruths(dir string) (map[Position][]*regexp.Regexp, error) {
 			return walkErr
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		// Skip files excluded by build constraints (e.g., `//go:build go1.27` on an older
+		// toolchain): the drivers do not analyze them, and they may not even parse.
+		match, err := build.Default.MatchFile(filepath.Dir(path), filepath.Base(path))
+		if err != nil {
+			return fmt.Errorf("match build constraints of %q: %w", path, err)
+		}
+		if !match {
 			return nil
 		}
 
