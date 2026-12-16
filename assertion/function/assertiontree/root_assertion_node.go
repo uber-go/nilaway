@@ -915,17 +915,29 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			}
 		}
 
-		if fun := getFuncIdent(expr, &r.functionContext); fun != nil && r.isFunc(fun) {
+		callee := getFuncIdent(expr, &r.functionContext)
+		if callee != nil && !r.isFunc(callee) {
+			// A call through a function value that is statically known to hold a declared function
+			// (e.g. `var ProcessFunc = process` followed by `ProcessFunc(x)`) is analyzed as a call
+			// to that function, so its arguments are consumed against its parameter annotations.
+			if variable, ok := r.ObjectOf(callee).(*types.Var); ok {
+				if target, ok := r.funcValueTargets()[variable]; ok {
+					callee = target
+				}
+			}
+		}
+
+		if callee != nil && r.isFunc(callee) {
 			// here we have found a call to a function whose declaration we have access to,
 			// so we can mark its arguments as consumed
-			consumeArg = consumeArgTrigger(r.ObjectOf(fun).(*types.Func))
+			consumeArg = consumeArgTrigger(r.ObjectOf(callee).(*types.Func))
 
 			if r.functionContext.functionConfig.EnableStructInitCheck {
 				// Add Productions for struct field params
-				r.addProductionForFuncCallArgAndReceiverFields(expr, fun)
+				r.addProductionForFuncCallArgAndReceiverFields(expr, callee)
 
 				// Add Consumptions for struct field params
-				r.addConsumptionsForArgAndReceiverFields(expr, fun)
+				r.addConsumptionsForArgAndReceiverFields(expr, callee)
 			}
 
 		} else {
@@ -1139,6 +1151,128 @@ func getFuncLitFromAssignment(ident *ast.Ident) *ast.FuncLit {
 	}
 
 	return nil
+}
+
+// funcValueDeclaration records a function value variable and the identifier its declaration
+// initializes it with.
+type funcValueDeclaration struct {
+	variable *types.Var
+	target   *ast.Ident
+}
+
+// isStaticFuncValueTarget reports whether the declaration initializes the variable with a declared
+// function that is not a method, and whether the variable cannot be assigned anywhere else. An
+// exported package-level variable can be assigned by an importing package, so its initializer is
+// not the only value it can hold.
+func isStaticFuncValueTarget(info *types.Info, variable *types.Var, target *ast.Ident) bool {
+	if pkg := variable.Pkg(); pkg != nil && variable.Parent() == pkg.Scope() && variable.Exported() {
+		return false
+	}
+	function, ok := info.Uses[target].(*types.Func)
+	return ok && function.Signature().Recv() == nil
+}
+
+// funcValueTargets returns the function value variables of the package that are statically known to
+// hold a declared function, mapped to the identifier of that function. A variable qualifies when its
+// declaration initializes it directly with a declared function (e.g. `var ProcessFunc = process`, or
+// `f := process`), the function is not a method (so the call signature matches its parameters), and
+// the variable is never reassigned or address-taken anywhere in the package, so the initializer is
+// the only value it can hold.
+func (r *RootAssertionNode) funcValueTargets() map[*types.Var]*ast.Ident {
+	if targets := r.functionContext.funcValueTargets; targets != nil {
+		return targets
+	}
+
+	// The walk below runs in closures, so it only appends to slices: appending to a nil slice is
+	// safe, while writing to a captured map from a closure is a nil map write as far as the
+	// analysis of the closure itself can tell.
+	var declarations []funcValueDeclaration
+	var reassignments []*types.Var
+
+	info := r.Pass().TypesInfo
+	record := func(variable *types.Var, value ast.Expr) {
+		if ident, ok := ast.Unparen(value).(*ast.Ident); ok {
+			declarations = append(declarations, funcValueDeclaration{variable: variable, target: ident})
+		}
+	}
+
+	for _, file := range r.Pass().Files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					ident, ok := ast.Unparen(lhs).(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if node.Tok == token.DEFINE {
+						if variable, ok := info.Defs[ident].(*types.Var); ok && len(node.Lhs) == len(node.Rhs) {
+							record(variable, node.Rhs[i])
+						} else if variable, ok := info.Uses[ident].(*types.Var); ok {
+							// a short variable declaration may reuse a variable that already exists, which
+							// assigns to it rather than declaring a new one
+							reassignments = append(reassignments, variable)
+						}
+						continue
+					}
+					if variable, ok := info.Uses[ident].(*types.Var); ok {
+						reassignments = append(reassignments, variable)
+					}
+				}
+			case *ast.RangeStmt:
+				// `for _, f = range ...` assigns to the variables in the key and value positions
+				if node.Tok == token.ASSIGN {
+					for _, expr := range [...]ast.Expr{node.Key, node.Value} {
+						if expr == nil {
+							continue
+						}
+						if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+							if variable, ok := info.Uses[ident].(*types.Var); ok {
+								reassignments = append(reassignments, variable)
+							}
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				if len(node.Names) != len(node.Values) {
+					break
+				}
+				for i, name := range node.Names {
+					if variable, ok := info.Defs[name].(*types.Var); ok {
+						record(variable, node.Values[i])
+					}
+				}
+			case *ast.UnaryExpr:
+				// a variable whose address is taken can be assigned through the pointer
+				if node.Op == token.AND {
+					if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok {
+						if variable, ok := info.Uses[ident].(*types.Var); ok {
+							reassignments = append(reassignments, variable)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	reassigned := make(map[*types.Var]struct{}, len(reassignments))
+	for _, variable := range reassignments {
+		reassigned[variable] = struct{}{}
+	}
+
+	targets := make(map[*types.Var]*ast.Ident, len(declarations))
+	for _, declaration := range declarations {
+		if _, ok := reassigned[declaration.variable]; ok {
+			continue
+		}
+		if isStaticFuncValueTarget(info, declaration.variable, declaration.target) {
+			targets[declaration.variable] = declaration.target
+		}
+	}
+
+	r.functionContext.funcValueTargets = targets
+	return targets
 }
 
 // LiftFromPath takes a `path` of assertion nodes, and searches for it in the assertion tree rooted
