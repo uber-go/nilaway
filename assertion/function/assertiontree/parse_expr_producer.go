@@ -304,6 +304,11 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			// TODO: this is a temporary fix to suppress false positives caused by function values.
 			//  Remove this once we have have implemented the function value support.
 			if r.isVariable(fun) {
+				if varObj, ok := r.ObjectOf(fun).(*types.Var); ok {
+					if producers := r.getFuncValReturnProducers(varObj, expr); producers != nil {
+						return nil, producers
+					}
+				}
 				return nil, []producer.ParsedProducer{producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
 					Annotation: &annotation.TrustedFuncNonnil{ProduceTriggerNever: &annotation.ProduceTriggerNever{}},
 					Expr:       expr,
