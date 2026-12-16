@@ -110,3 +110,69 @@ func callThroughExportedVar(cfg *config) {
 func useExportedVar() {
 	callThroughExportedVar(nil)
 }
+
+// a function value whose address is taken can be assigned through the pointer without the
+// analysis seeing the assignment, so calls through it are left alone
+func accessedAddressTakenParam(cfg *config) {
+	_ = cfg.value
+}
+
+func safeAddressTakenParam(cfg *config) {
+	if cfg != nil {
+		_ = cfg.value
+	}
+}
+
+var addressTakenFuncValue = accessedAddressTakenParam
+
+func writeThroughAddressPointer() {
+	p := &addressTakenFuncValue
+	*p = safeAddressTakenParam
+}
+
+func callThroughAddressTakenVar(cfg *config) {
+	addressTakenFuncValue(cfg)
+}
+
+func useAddressTakenVar() {
+	callThroughAddressTakenVar(nil)
+}
+
+// a function value that a range assignment overwrites, including from inside an enclosing
+// closure, may not hold the function it was declared with, so calls through it are left alone
+func accessedRangeAssignedParam(cfg *config) {
+	_ = cfg.value
+}
+
+func callThroughRangeAssignedVar(cfg *config) {
+	fn := accessedRangeAssignedParam
+	assign := func(values []func(*config)) {
+		for _, fn = range values {
+			_ = fn
+		}
+	}
+	assign(nil)
+	fn(cfg)
+}
+
+func useRangeAssignedVar() {
+	callThroughRangeAssignedVar(nil)
+}
+
+// a method value stored in a variable is bound to a receiver instead of naming a declared
+// function, so calls through it are left alone
+type methodHolder struct{}
+
+func (methodHolder) accessedMethodParam(cfg *config) {
+	_ = cfg.value
+}
+
+func callThroughMethodValue(cfg *config) {
+	holder := methodHolder{}
+	fn := holder.accessedMethodParam
+	fn(cfg)
+}
+
+func useMethodValue() {
+	callThroughMethodValue(nil)
+}
