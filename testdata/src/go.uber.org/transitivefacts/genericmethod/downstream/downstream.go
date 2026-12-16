@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build go1.27
+
 // Package downstream imports middle, whose exported API mentions an instantiation of a generic
 // type with a generic method. Analyzing middle used to recurse until the stack overflowed while
 // collecting the upstream facts to forward, crashing the whole analysis (see

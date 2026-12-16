@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build go1.27
+
 // Package middle exposes an instantiation of the generic upstream.Optional, and says nothing
 // itself about the nilability of its methods.
 package middle

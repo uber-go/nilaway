@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build go1.27
+
 // Package upstream declares a generic type with a generic method. Every expansion of Map yields a
 // new instantiation of Optional, so walking the methods of an instance never terminates unless
 // instantiations are walked through their origin instead (see primitivizer.upstreamAPISurface).
