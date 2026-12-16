@@ -155,15 +155,23 @@ func (w *apiSurfaceWalker) visitType(t types.Type, isOut bool) {
 		// unexported method makes the whole interface unimplementable outside its own package.
 		w.visitMethods(typ.NumMethods(), typ.Method, isOut)
 	case *types.Named:
+		// An instantiated type is traversed through its type arguments and its generic origin only.
+		// Expanding the methods or the underlying type of an instance substitutes the type
+		// arguments, which creates new instantiations for the types that mention them. The seen sets
+		// do not recognize those as visited, and a generic method (e.g., `func (o Opt[T]) Map[U
+		// any](func(T) U) Opt[U]`) yields a new one on every expansion, so the walk would never
+		// terminate. Walking the origin records the same objects, since object paths are defined on
+		// origin objects in the first place.
+		if origin := typ.Origin(); origin != nil && origin != typ {
+			for i := range typ.TypeArgs().Len() {
+				w.visitType(typ.TypeArgs().At(i), isOut)
+			}
+			w.visitType(origin, isOut)
+			return
+		}
 		if isOut {
 			w.recordObject(typ.Obj())
 			w.visitMethods(typ.NumMethods(), typ.Method, isOut)
-		}
-		for i := range typ.TypeArgs().Len() {
-			w.visitType(typ.TypeArgs().At(i), isOut)
-		}
-		if origin := typ.Origin(); origin != nil && origin != typ {
-			w.visitType(origin, isOut)
 		}
 		// Promoted methods and accessible fields are reached through the underlying type.
 		w.visitType(typ.Underlying(), isOut)
