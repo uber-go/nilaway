@@ -93,10 +93,9 @@ func (e *Engine) InferredMap() *InferredMap {
 // ObserveUpstream imports all information from upstream dependencies. Specifically, it iterates
 // over the direct imports of the passed pass's package, using the Facts mechanism to observe any
 // InferredMap's that were computed by multi-package inference for that imported package.
-// We copy the information not just into Mapping, but also into UpstreamMapping.
-// As more information is observed through a call to ObservePackage, it will be
-// added to Mapping but not UpstreamMapping, then, on a call to Export, only the information
-// present in Mapping but not UpstreamMapping is exported to ensure minimization of output.
+// After importing, we snapshot each site into upstreamMapping so that when more information is
+// observed through ObservePackage and Export is called, only the information added locally on top
+// of upstreamMapping is exported to ensure minimization of output.
 func (e *Engine) ObserveUpstream() {
 	var facts []analysis.PackageFact
 	for _, packageFact := range e.pass.AllPackageFacts() {
@@ -138,11 +137,9 @@ func (e *Engine) ObserveUpstream() {
 		})
 	}
 
-	// copy imported maps into upstreamMapping field
-	e.inferredMap.OrderedRange(func(site primitiveSite, val InferredVal) bool {
-		e.inferredMap.upstreamMapping[site] = val.copy()
-		return true
-	})
+	// Snapshot imported sites into upstreamMapping so Export can diff against the upstream
+	// baseline without deep-copying OrderedMaps.
+	e.inferredMap.snapshotUpstream()
 }
 
 // ObserveAnnotations reads annotations that are explicitly set in an annotation.Val, corresponding

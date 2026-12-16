@@ -75,6 +75,11 @@ type FunctionContext struct {
 	// declaringIdentCache stores declaring identifiers by object.
 	declaringIdentCache map[types.Object]*ast.Ident
 
+	// funcValueTargets stores the function value variables of the package that are statically
+	// known to hold a declared function, mapped to the identifier of that function. It is computed
+	// lazily on first use and shared by every call site of the function being analyzed.
+	funcValueTargets map[*types.Var]*ast.Ident
+
 	// nonceGenerator is shared by the rich check effects and the nil assumptions so that their
 	// guard nonces never collide.
 	nonceGenerator *guard.NonceGenerator

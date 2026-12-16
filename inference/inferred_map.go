@@ -31,25 +31,24 @@ import (
 // between underconstrained sites. The set of sites mapped to UndeterminedBoolVals is guaranteed
 // to be closed under following `Implicant`s and `Implicate`s pointers.
 //
-// Additionally, a field upstreamMapping is stored indicating a stable copy of the information
-// gleaned from upstream packages. Both mapping and upstreamMapping are initially populated
-// with the same informations, but observation functions (observeSiteExplanation and observeImplication)
-// add information only to Mapping. On export, iterations combined with calls to
-// inferredValDiff on shared keys is used to ensure that only
-// information present in `Mapping` but not `UpstreamMapping` is exported, except for the upstream
-// sites that must be forwarded for transitive fact propagation (see Export).
+// Additionally, a field upstreamMapping stores lightweight value-type snapshots of the information
+// gleaned from upstream packages. It is never gob-encoded and is only used for key membership /
+// iteration (Export, chooseSitesToForward) and inferredValDiff. Observation functions
+// (observeSiteExplanation and observeImplication) mutate mapping only; on Export, inferredValDiff
+// compares each shared key against its upstreamSnapshot so that only information added locally is
+// exported, except for upstream sites that must be forwarded for transitive fact propagation
+// (see Export).
 type InferredMap struct {
 	primitive       *primitivizer
-	upstreamMapping map[primitiveSite]InferredVal
+	upstreamMapping map[primitiveSite]upstreamSnapshot
 	mapping         *orderedmap.OrderedMap[primitiveSite, InferredVal]
 }
 
 // newInferredMap returns a new, empty InferredMap.
 func newInferredMap(primitive *primitivizer) *InferredMap {
 	return &InferredMap{
-		primitive:       primitive,
-		upstreamMapping: make(map[primitiveSite]InferredVal),
-		mapping:         orderedmap.New[primitiveSite, InferredVal](),
+		primitive: primitive,
+		mapping:   orderedmap.New[primitiveSite, InferredVal](),
 	}
 }
 
@@ -69,6 +68,11 @@ func (i *InferredMap) StoreDetermined(site primitiveSite, value ExplainedBool) {
 
 // StoreImplication stores an implication edge between the `from` and `to` annotation sites in the
 // graph with the assertion for error reporting.
+//
+// Invariant: existing *UndeterminedVal entries are mutated in place via OrderedMap.Store and are
+// never replaced with a fresh *UndeterminedVal. Combined with OrderedMap's append-only semantics,
+// this guarantees that any upstreamSnapshot edge lengths captured after ObserveUpstream remain
+// valid prefix boundaries of Implicants.Pairs and Implicates.Pairs at Export time.
 func (i *InferredMap) StoreImplication(from primitiveSite, to primitiveSite, assertion primitiveFullTrigger) {
 	// First create UndeterminedVal in the map if it does not exist yet.
 	for _, site := range [...]primitiveSite{from, to} {
@@ -82,6 +86,23 @@ func (i *InferredMap) StoreImplication(from primitiveSite, to primitiveSite, ass
 
 	i.mapping.Value(from).(*UndeterminedVal).Implicates.Store(to, assertion)
 	i.mapping.Value(to).(*UndeterminedVal).Implicants.Store(from, assertion)
+}
+
+// snapshotUpstream records a lightweight upstreamSnapshot for every site currently in the map so
+// Export can diff locally added information against the upstream baseline without deep-copying
+// OrderedMaps.
+func (i *InferredMap) snapshotUpstream() {
+	if len(i.mapping.Pairs) == 0 {
+		return
+	}
+	snapshots := i.upstreamMapping
+	if snapshots == nil {
+		snapshots = make(map[primitiveSite]upstreamSnapshot, len(i.mapping.Pairs))
+		i.upstreamMapping = snapshots
+	}
+	for _, p := range i.mapping.Pairs {
+		snapshots[p.Key] = snapshotInferredVal(p.Value)
+	}
 }
 
 // Len returns the number of annotation sites currently stored in the map.
@@ -130,7 +151,7 @@ func (i *InferredMap) Export(pass *analysishelper.EnhancedPass) {
 			continue
 		}
 
-		upstreamVal, upstreamPresent := i.upstreamMapping[site]
+		upstreamSnap, upstreamPresent := i.upstreamMapping[site]
 		switch {
 		// Sites unknown upstream carry no baseline to diff against, and forwarded sites must be
 		// exported in full since downstream packages may not have access to the upstream fact this
@@ -138,7 +159,7 @@ func (i *InferredMap) Export(pass *analysishelper.EnhancedPass) {
 		case !upstreamPresent, sitesToForward[site]:
 			exported.Store(site, val)
 		default:
-			if diff, diffNonempty := inferredValDiff(val, upstreamVal); diffNonempty && diff != nil {
+			if diff, diffNonempty := inferredValDiff(val, upstreamSnap); diffNonempty && diff != nil {
 				exported.Store(site, diff)
 			}
 		}
@@ -178,7 +199,7 @@ func (i *InferredMap) GobEncode() (b []byte, err error) {
 // GobDecode decodes the InferredMap from buffer.
 func (i *InferredMap) GobDecode(input []byte) error {
 	i.mapping = orderedmap.New[primitiveSite, InferredVal]()
-	i.upstreamMapping = make(map[primitiveSite]InferredVal)
+	i.upstreamMapping = nil
 
 	buf := bytes.NewBuffer(input)
 	return gob.NewDecoder(s2.NewReader(buf)).Decode(&i.mapping)
