@@ -73,7 +73,10 @@ func (m *OrderedMap[K, V]) Load(key K) (V, bool) {
 	return v, false
 }
 
-// Store stores the value in the map for the key, overwriting the previous value if the key exists.
+// Store stores the value in the map for the key, overwriting the previous value in place if the
+// key exists or appending a new pair to the tail of Pairs otherwise. OrderedMap is append-only:
+// keys are never deleted or reordered, so a previously recorded len(Pairs) remains a stable prefix
+// boundary for incremental diffing.
 func (m *OrderedMap[K, V]) Store(key K, value V) {
 	m.rehydrate()
 
