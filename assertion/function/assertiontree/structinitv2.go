@@ -16,7 +16,6 @@ package assertiontree
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -571,15 +570,6 @@ func (r *RootAssertionNode) namedErrorIsNil(result *types.Var) bool {
 	return true
 }
 
-// isConstantFalse reports whether expr is the boolean constant false.
-func (r *RootAssertionNode) isConstantFalse(expr ast.Expr) bool {
-	tv, ok := r.Pass().TypesInfo.Types[expr]
-	if !ok || tv.Value == nil || tv.Value.Kind() != constant.Bool {
-		return false
-	}
-	return !constant.BoolVal(tv.Value)
-}
-
 // bindReturnFieldsToContext binds returned struct fields to their summary. Error-returning
 // functions contribute fields only when the error is definitely nil, and ok-returning functions
 // contribute nothing when ok is the constant false.
@@ -588,7 +578,7 @@ func (r *RootAssertionNode) bindReturnFieldsToContext(results []ast.Expr, isName
 	if len(results) != sig.Results().Len() {
 		return
 	}
-	if typeshelper.FuncIsOkReturning(sig) && r.isConstantFalse(results[len(results)-1]) {
+	if typeshelper.FuncIsOkReturning(sig) && typeshelper.IsConstantFalse(r.Pass().TypesInfo, results[len(results)-1]) {
 		return
 	}
 	var namedErr *types.Var

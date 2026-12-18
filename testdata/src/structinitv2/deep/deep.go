@@ -99,7 +99,7 @@ func useReturnVarDeclNil() {
 }
 
 // Multi-return assignments bind fields by result index after an ok check.
-func giveNilWithFlag() (*A, bool) { return &A{aptr: &A2{}}, false }
+func giveNilWithFlag() (*A, bool) { return &A{aptr: &A2{}}, true }
 
 func useMultiReturnNil() {
 	b, ok := giveNilWithFlag()

@@ -36,6 +36,13 @@ func okInitOnTrueNamed(b bool) (a *A11, ok bool) {
 	return a, false
 }
 
+func okLiteralInitOnTrue(b bool) (*A11, bool) {
+	if b {
+		return &A11{aptr: new(leaf)}, true
+	}
+	return &A11{}, false
+}
+
 func okEmptyOnTrue() (*A11, bool) {
 	return &A11{}, true
 }
@@ -49,6 +56,9 @@ func checkOkResults(b bool) {
 		print(a.aptr.ptr)
 	}
 	if a, ok := okInitOnTrueNamed(b); ok {
+		print(a.aptr.ptr)
+	}
+	if a, ok := okLiteralInitOnTrue(b); ok {
 		print(a.aptr.ptr)
 	}
 	if a, ok := okEmptyOnTrue(); ok {

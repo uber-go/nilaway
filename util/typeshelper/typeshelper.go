@@ -18,6 +18,7 @@ package typeshelper
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/types"
 
 	"go.uber.org/nilaway/util/tokenhelper"
@@ -366,4 +367,13 @@ func TypeBarsNilness(t types.Type) bool {
 	default:
 		return true
 	}
+}
+
+// IsConstantFalse reports whether expr is the boolean constant false.
+func IsConstantFalse(info *types.Info, expr ast.Expr) bool {
+	tv, ok := info.Types[expr]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.Bool {
+		return false
+	}
+	return !constant.BoolVal(tv.Value)
 }
