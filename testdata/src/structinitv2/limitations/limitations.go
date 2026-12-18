@@ -124,12 +124,7 @@ func tDeepRecvWrite() *int {
 	return b.mid.child.ptr //want "field `mid.child` of method receiver of `writeDeepRecv`"
 }
 
-// ---------------------------------------------------------------------------------------------
-// FALSE NEGATIVES (under-reports — no //want)
-// ---------------------------------------------------------------------------------------------
-
-// False negative: a naked named return has no result expression, so the constructor's shape is never
-// summarized.
+// A bare return carries the fields of the named result to callers in the same package.
 func nakedReturn() (n *Node) {
 	n = &Node{} // n.child is nil
 	return
@@ -137,8 +132,12 @@ func nakedReturn() (n *Node) {
 
 func tNakedReturn() *int {
 	b := nakedReturn()
-	return b.child.ptr
+	return b.child.ptr //want "field `child` of result 0 of `nakedReturn`"
 }
+
+// ---------------------------------------------------------------------------------------------
+// FALSE NEGATIVES (under-reports — no //want)
+// ---------------------------------------------------------------------------------------------
 
 // False negative: forwarding a parameter through a non-parameter local. Re-binding the parameter to a
 // local first (`y := x`) breaks the forwarding link, so the forwardee's write is not attributed to

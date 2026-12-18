@@ -556,28 +556,52 @@ func matchGuardFieldSubtree(node AssertionNode, nonce guard.Nonce) {
 	}
 }
 
+// namedErrorIsNil reports whether the named error still has its nil zero value.
+// Conservatively reject any use, including assignments and captures by deferred closures.
+func (r *RootAssertionNode) namedErrorIsNil(result *types.Var) bool {
+	if !types.Identical(result.Type(), typeshelper.ErrorType) {
+		return false
+	}
+	for node := range ast.Preorder(r.FuncDecl().Body) {
+		if id, ok := node.(*ast.Ident); ok && id.Name == result.Name() && r.Pass().TypesInfo.Uses[id] == result {
+			return false
+		}
+	}
+	return true
+}
+
 // bindReturnFieldsToContext binds returned struct fields to their summary. Error-returning
-// functions contribute fields only when the error is definitely nil; unknown errors stay silent.
-func (r *RootAssertionNode) bindReturnFieldsToContext(node *ast.ReturnStmt) {
-	sig := r.FuncObj().Type().(*types.Signature)
-	if len(node.Results) != sig.Results().Len() {
+// functions contribute fields only when the error is definitely nil.
+func (r *RootAssertionNode) bindReturnFieldsToContext(results []ast.Expr, isNamedReturn bool) {
+	sig := r.FuncObj().Signature()
+	if len(results) != sig.Results().Len() {
 		return
 	}
+	var namedErr *types.Var
 	if typeshelper.FuncIsErrReturning(sig) {
-		errExpr := node.Results[sig.Results().Len()-1]
-		if !isErrorReturnNil(r, errExpr) {
+		errIdx := len(results) - 1
+		if isNamedReturn {
+			namedErr = sig.Results().At(errIdx)
+		} else if !isErrorReturnNil(r, results[errIdx]) {
 			return
 		}
 	}
-	for retIdx, retExpr := range node.Results {
+	for retIdx, retExpr := range results {
 		structType := typeshelper.AsDeeplyStruct(sig.Results().At(retIdx).Type())
-		if structType == nil {
+		if structType == nil || asthelper.IsEmptyExpr(retExpr) {
 			continue
 		}
 		// A result value supplied by a caller argument is resolved at each call site from that
 		// argument.
 		if r.resultValueHasParamSource(r.FuncObj(), retIdx) {
 			continue
+		}
+		// Only scan the body if there is a struct result to bind, once per bare return.
+		if namedErr != nil {
+			if !r.namedErrorIsNil(namedErr) {
+				return
+			}
+			namedErr = nil
 		}
 		r.bindValueFieldsToContext(r.FuncObj(), retExpr, structType, annotation.StructFieldReturnContext, retIdx)
 	}

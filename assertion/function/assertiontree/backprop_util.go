@@ -138,6 +138,10 @@ func computeAndConsumeResults(rootNode *RootAssertionNode, node *ast.ReturnStmt)
 				}
 			}
 
+			if rootNode.functionContext.functionConfig.EnableStructInitV2 {
+				rootNode.bindReturnFieldsToContext(results, true /* isNamedReturn */)
+			}
+
 			// if the function has named error return variable, then handle specially using the error handling logic
 			if ok := handleErrorReturns(rootNode, node, results, true /* isNamedReturn */); ok {
 				return nil
