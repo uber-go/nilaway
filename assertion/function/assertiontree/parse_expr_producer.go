@@ -602,11 +602,13 @@ func (r *RootAssertionNode) getFuncReturnProducers(ident *ast.Ident, expr *ast.C
 			},
 			IsFromRichCheckEffectFunc: isErrReturning || isOkReturning,
 		}
-		// Parameter-sourced results use call-scoped sites; unresolved sources remain silent.
+		// Parameter-sourced results use call-scoped sites; unresolved sources remain silent unless
+		// the result is guarded, in which case the guarded return producer is kept so that an
+		// unchecked error or ok result is still reported.
 		if r.functionContext.functionConfig.EnableStructInitV2 && r.resultValueHasParamSource(funcObj, i) {
 			if siteProducer, ok := r.shallowCallResultSiteProducer(expr, funcObj, i); ok {
 				shallowAnnotation = siteProducer
-			} else {
+			} else if !shallowAnnotation.NeedsGuardMatch() {
 				shallowAnnotation = &annotation.ProduceTriggerNever{}
 			}
 		}

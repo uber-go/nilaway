@@ -266,6 +266,11 @@ func (fc *functionCollector) collectReturnSites() {
 			sourceSiteCount--
 			continue
 		}
+		// Likewise, a constant `false` ok result is never observed by a caller that checks ok.
+		if typeshelper.FuncIsOkReturning(fc.sig) && typeshelper.IsConstantFalse(fc.pass.TypesInfo, stmt.Results[len(stmt.Results)-1]) {
+			sourceSiteCount--
+			continue
+		}
 		for resultIdx, resultExpr := range stmt.Results {
 			if typeshelper.AsDeeplyStruct(fc.sig.Results().At(resultIdx).Type()) == nil {
 				continue

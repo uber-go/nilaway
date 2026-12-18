@@ -571,10 +571,14 @@ func (r *RootAssertionNode) namedErrorIsNil(result *types.Var) bool {
 }
 
 // bindReturnFieldsToContext binds returned struct fields to their summary. Error-returning
-// functions contribute fields only when the error is definitely nil.
+// functions contribute fields only when the error is definitely nil, and ok-returning functions
+// contribute nothing when ok is the constant false.
 func (r *RootAssertionNode) bindReturnFieldsToContext(results []ast.Expr, isNamedReturn bool) {
 	sig := r.FuncObj().Signature()
 	if len(results) != sig.Results().Len() {
+		return
+	}
+	if typeshelper.FuncIsOkReturning(sig) && typeshelper.IsConstantFalse(r.Pass().TypesInfo, results[len(results)-1]) {
 		return
 	}
 	var namedErr *types.Var
