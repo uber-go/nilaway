@@ -110,6 +110,66 @@ func parseFilePrefixes(s string) ([]string, error) {
 	return list, nil
 }
 
+// versionFlagValue rewrites a bare -V (or --V) to -V=full, the value the
+// singlechecker's version flag expects. Its help says "print version and exit",
+// so `nilaway -V` should print the version instead of failing with
+// "unsupported flag value: -V=true" (#130).
+func versionFlagValue(args []string) []string {
+	return rewriteVersionFlag(args, flagTakesValue)
+}
+
+// rewriteVersionFlag rewrites a bare -V to -V=full only where -V is a flag: it
+// stops at "--" or at the first argument that is not a flag, and it steps over
+// the value of a flag that takes one. So `nilaway ./pkg -V`, `nilaway -- -V`
+// and `nilaway -include-pkgs -V ./...` are left alone.
+func rewriteVersionFlag(args []string, takesValue func(name string) bool) []string {
+	out := append([]string(nil), args...)
+	for i := 1; i < len(out); i++ {
+		arg := out[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			// Flag parsing stops here, so nothing after it is a flag.
+			break
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "V" && !hasValue {
+			out[i] = "-V=full"
+			continue
+		}
+		if !hasValue && takesValue(name) {
+			i++ // This argument is the flag's value, not a flag.
+		}
+	}
+	return out
+}
+
+// driverValueFlags take a value and are registered by the singlechecker after
+// this rewrite runs, so flag.Lookup cannot answer for them yet. Without them,
+// `nilaway -cpuprofile cpu.out -V` stopped at cpu.out and left -V alone, and
+// `nilaway -cpuprofile -V ./pkg` rewrote the profile file name it passes.
+var driverValueFlags = map[string]bool{
+	"c":          true,
+	"cpuprofile": true,
+	"debug":      true,
+	"memprofile": true,
+	"tags":       true,
+	"trace":      true,
+}
+
+// flagTakesValue reports whether the registered flag named name wants a value.
+// An unknown flag is treated as a boolean, because only a registered flag can
+// answer.
+func flagTakesValue(name string) bool {
+	if driverValueFlags[name] {
+		return true
+	}
+	f := flag.Lookup(name)
+	if f == nil {
+		return false
+	}
+	bf, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !bf.IsBoolFlag()
+}
+
 func main() {
 	// For better UX, we lift the flags from config.Analyzer to the top level so that users can
 	// specify them without having to specify the analyzer name ("nilaway_config").
@@ -135,5 +195,6 @@ func main() {
 	flag.StringVar(&_includeErrorsInFiles, "include-errors-in-files", wd, "A comma-separated list of file prefixes to report errors, default is current working directory.")
 	flag.StringVar(&_excludeErrorsInFiles, "exclude-errors-in-files", "", "A comma-separated list of file prefixes to exclude from error reporting. This takes precedence over include-errors-in-files.")
 
+	os.Args = versionFlagValue(os.Args)
 	singlechecker.Main(Analyzer)
 }
