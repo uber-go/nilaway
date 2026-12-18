@@ -98,6 +98,40 @@ func testNamedSlice(i int) {
 	}
 }
 
+// Named slice type with pointer receivers (issue #113). Calling a pointer-receiver method on an
+// addressable value `c` implicitly passes `&c`, which is never nil, even if `c` is a nil slice.
+
+type someCollection []string
+
+func (c *someCollection) add(el string) {
+	*c = append(*c, el)
+}
+
+func (c *someCollection) set(v string) error {
+	*c = someCollection{v}
+	return nil
+}
+
+func testNamedSlicePointerRecv(i int) {
+	switch i {
+	case 0:
+		var c someCollection
+		c.add("test") // safe: receiver is `&c`, which is nonnil
+		print(c)
+
+	case 1:
+		var c someCollection
+		if err := c.set("test"); err != nil { // safe: receiver is `&c`, which is nonnil
+			panic(err)
+		}
+		print(c)
+
+	case 2:
+		c := &someCollection{}
+		c.add("test") // safe: receiver is nonnil
+	}
+}
+
 type myIntPointers []*int
 
 func (m myIntPointers) fetch(i int) *int {

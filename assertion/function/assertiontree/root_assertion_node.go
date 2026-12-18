@@ -132,6 +132,12 @@ func recvIsImplicitAddr(info *types.Info, call *ast.CallExpr, funcObj *types.Fun
 	if !ok {
 		return false
 	}
+	return selRecvIsImplicitAddr(info, sel, funcObj)
+}
+
+// selRecvIsImplicitAddr is like recvIsImplicitAddr, but for the selector expression `x.m` of the
+// method m.
+func selRecvIsImplicitAddr(info *types.Info, sel *ast.SelectorExpr, funcObj *types.Func) bool {
 	selection, ok := info.Selections[sel]
 	if !ok || selection.Kind() != types.MethodVal {
 		return false
@@ -1008,7 +1014,13 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 		allowNilable := false
 		if funcObj, ok := r.ObjectOf(expr.Sel).(*types.Func); ok { // Check 1:  selector expression is a method invocation
 			recv := funcObj.Type().(*types.Signature).Recv()
-			if typeshelper.IsPointer(recv.Type()) { // Check 2: receiver is an explicit or implicit pointer receiver
+			if selRecvIsImplicitAddr(r.Pass().TypesInfo, expr, funcObj) {
+				// Special case: a method with an explicit pointer receiver (e.g., `func (s *S) foo()`) is invoked
+				// directly on an addressable non-pointer value (e.g., `var s S; s.foo()`). Go implicitly passes `&s`
+				// as the receiver, which can never be nil, regardless of the nilability of `s` itself (e.g., `s`
+				// being a nil slice or map of a named type). Hence, no consumer needs to be added here.
+				allowNilable = true
+			} else if typeshelper.IsPointer(recv.Type()) { // Check 2: receiver is an explicit or implicit pointer receiver
 				conf := r.Pass().ResultOf[config.Analyzer].(*config.Config)
 				if conf.IsPkgInScope(funcObj.Pkg()) { // Check 3: invoked method is in scope
 					// Here, `t` can only be of type interface, struct, or named, of which we only support for struct and named types.
