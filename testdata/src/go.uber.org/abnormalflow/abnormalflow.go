@@ -154,6 +154,41 @@ func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F,
 	}
 }
 
+// A terminating call makes only the statements after it unreachable.
+func testBeforeTermination(msg string, t *testing.T) {
+	var p *int
+	switch msg {
+	case "panic":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		panic("stop")
+	case "runtime.Goexit":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		runtime.Goexit()
+	case "os.Exit":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		os.Exit(1)
+	case "log.Fatal":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		log.Fatal("stop")
+	case "testing.T.Fatal":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		t.Fatal("stop")
+	}
+	print("done")
+}
+
+// Both branches terminate. Backpropagation must still reach their predecessor
+// even when the no-return hook leaves both blocks empty.
+func testBeforeTerminatingBranches(stop bool, tb testing.TB) {
+	var p *int
+	print(*p) //want "unassigned variable `p` dereferenced"
+	if stop {
+		tb.Fatal("stop")
+	} else {
+		tb.Skip("skip")
+	}
+}
+
 func errReturn(a bool) (*int, error) {
 	i := 42
 	if a {
