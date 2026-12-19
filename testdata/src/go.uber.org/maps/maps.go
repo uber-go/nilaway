@@ -1466,3 +1466,39 @@ func testNestedMaps(mapOfMap map[string]map[string]*int, mapOfmapOfMap map[strin
 		}
 	}
 }
+
+// tests for checking map accesses where the key is itself an index expression (issue #256)
+func testIndexExprAsKey(i int) {
+	keys := []string{"a", "b"}
+	keyOf := map[string]string{"a": "b"}
+
+	switch i {
+	case 0:
+		m := make(map[string]map[string]int)
+		if _, ok := m[keys[0]]; !ok {
+			m[keys[0]] = map[string]int{}
+		}
+		m[keys[0]]["value"] = 1
+
+	case 1:
+		// variable index, and an index expression nested in another one
+		m := make(map[string]map[string]int)
+		if m[keyOf[keys[i]]] == nil {
+			m[keyOf[keys[i]]] = map[string]int{}
+		}
+		m[keyOf[keys[i]]]["value"] = 1
+
+	case 2:
+		// the check is on a different key
+		m := make(map[string]map[string]int)
+		if _, ok := m[keys[0]]; !ok {
+			m[keys[0]] = map[string]int{}
+		}
+		m[keys[1]]["value"] = 1 //want "lacking guarding"
+
+	case 3:
+		// no check at all
+		m := make(map[string]map[string]int)
+		m[keys[0]]["value"] = 1 //want "lacking guarding"
+	}
+}
