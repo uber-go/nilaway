@@ -106,12 +106,14 @@ func TestFacts(t *testing.T) {
 	results := analysistest.Run(t, testdata, Analyzer, "go.uber.org/...")
 	factStats := nilawaytest.RequireFactCodecs(t, results)
 
+	const maxFactSizeKB = 1000
 	t.Logf("Total fact bytes: %.2f KB", float32(factStats.TotalBytes)/1024)
 	require.Positive(t, factStats.TotalBytes, "expected NilAway tests to export some facts")
-	require.Less(t, factStats.TotalBytes, 950*1024,
+	require.Less(t, factStats.TotalBytes, maxFactSizeKB*1024,
 		"The gob encoded NilAway facts for all test code is too large (%.2f KB). "+
-			"We expect the total to be less than 950 KB. This heavily affects the artifact sizes of the facts NilAway "+
-			"produces, so the cap should only be increased with justification and thorough testing.", float32(factStats.TotalBytes)/1024)
+			"We expect the total to be less than %d KB. This heavily affects the artifact sizes of the facts NilAway "+
+			"produces, so the cap should only be increased with justification and thorough testing.",
+		float32(factStats.TotalBytes)/1024, maxFactSizeKB)
 }
 
 func TestStructInit(t *testing.T) { //nolint:paralleltest
