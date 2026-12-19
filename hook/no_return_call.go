@@ -35,6 +35,23 @@ func IsNoReturnCall(pass *analysishelper.EnhancedPass, call *ast.CallExpr) bool 
 }
 
 var _terminatingCalls = []trustedSig{
+	// Bazel/nogo doesn't analyze the standard library, so ctrlflow can't
+	// import no-return facts for these functions.
+	{
+		kind:           _func,
+		enclosingRegex: regexp.MustCompile(`^os$`),
+		nameRegex:      regexp.MustCompile(`^Exit$`),
+	},
+	{
+		kind:           _func,
+		enclosingRegex: regexp.MustCompile(`^runtime$`),
+		nameRegex:      regexp.MustCompile(`^Goexit$`),
+	},
+	{
+		kind:           _func,
+		enclosingRegex: regexp.MustCompile(`^log$`),
+		nameRegex:      regexp.MustCompile(`^Fatal(f|ln)?$`),
+	},
 	// `zap.Logger.Fatal`
 	{
 		kind:           _method,
@@ -47,12 +64,12 @@ var _terminatingCalls = []trustedSig{
 		enclosingRegex: regexp.MustCompile(`^(stubs/)?go\.uber\.org/zap.SugaredLogger$`),
 		nameRegex:      regexp.MustCompile(`^Fatal(f|ln|w)?$`),
 	},
-	// `testing.TB.Fatal` / `testing.TB.Fatalf` / `testing.TB.SkipNow` / `testing.TB.Skip` / `testing.TB.Skipf`
-	// since it is an interface rather than a concrete implementation, the control flow analyzer
-	// will not be able to infer that this is a no-return function. So, here we model it.
+	// matchCall looks at the method's declared receiver. For tb.Fatal() on a
+	// testing.TB that's the interface itself. For t.Fatal() on a *testing.T
+	// it's *testing.common, embedded by testing.T, testing.B and testing.F.
 	{
 		kind:           _method,
-		enclosingRegex: regexp.MustCompile(`^testing.TB$`),
+		enclosingRegex: regexp.MustCompile(`^testing\.(TB|common)$`),
 		nameRegex:      regexp.MustCompile(`^(Fatal|Fatalf|SkipNow|Skip|Skipf)$`),
 	},
 }
