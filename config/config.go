@@ -214,14 +214,26 @@ func run(pass *analysis.Pass) (any, error) {
 		conf.ExcludeTestFiles = excludeTestFiles
 	}
 	if include, ok := pass.Analyzer.Flags.Lookup(IncludePkgsFlag).Value.(flag.Getter).Get().(string); ok && include != "" {
-		conf.includePkgs = strings.Split(include, ",")
+		conf.includePkgs = splitList(include)
 	}
 	if exclude, ok := pass.Analyzer.Flags.Lookup(ExcludePkgsFlag).Value.(flag.Getter).Get().(string); ok && exclude != "" {
-		conf.excludePkgs = strings.Split(exclude, ",")
+		conf.excludePkgs = splitList(exclude)
 	}
 	if docstrings, ok := pass.Analyzer.Flags.Lookup(ExcludeFileDocStringsFlag).Value.(flag.Getter).Get().(string); ok && docstrings != "" {
-		conf.excludeFileDocStrings = strings.Split(docstrings, ",")
+		conf.excludeFileDocStrings = splitList(docstrings)
 	}
 
 	return conf, nil
+}
+
+// splitList splits a comma-separated flag value, trimming whitespace around each entry and
+// dropping empty entries (for example, from a trailing comma).
+func splitList(s string) []string {
+	var list []string
+	for entry := range strings.SplitSeq(s, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			list = append(list, entry)
+		}
+	}
+	return list
 }
