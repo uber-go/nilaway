@@ -99,13 +99,16 @@ func parseFilePrefixes(s string) ([]string, error) {
 	}
 
 	// Convert the file paths to absolute paths.
-	list := strings.Split(s, ",")
-	for i := range list {
-		p, err := filepath.Abs(list[i])
-		if err != nil {
-			return nil, fmt.Errorf("convert %q to absolute path: %w", list[i], err)
+	var list []string
+	for entry := range strings.SplitSeq(s, ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
 		}
-		list[i] = p
+		p, err := filepath.Abs(entry)
+		if err != nil {
+			return nil, fmt.Errorf("convert %q to absolute path: %w", entry, err)
+		}
+		list = append(list, p)
 	}
 	return list, nil
 }
