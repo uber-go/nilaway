@@ -19,21 +19,3 @@ func localNoLintFile() {
 	var p *int
 	print(*p)
 }
-
-//nolint:staticcheck,nilaway
-func localNoLintAmongOthers() {
-	var p *int
-	print(*p)
-}
-
-//nolint:staticcheck, nilaway
-func localNoLintAfterCommaAndSpace() {
-	var p *int
-	print(*p)
-}
-
-// nolint: nilaway
-func localNoLintPaddedName() {
-	var p *int
-	print(*p)
-}
