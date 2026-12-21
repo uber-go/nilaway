@@ -490,6 +490,12 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 				case *ast.CallExpr:
 					if fun, ok := index.Fun.(*ast.Ident); ok {
 						if r.isBuiltIn(fun) || r.builtInConversionFuncBasicType(index) != nil {
+							// `append` and `copy` may mutate their arguments, so the same expression
+							// can evaluate to a different key on a later access (e.g., when the
+							// appended-to slice shares its backing array with the appended slice).
+							if fun.Name == "append" || fun.Name == "copy" {
+								return false
+							}
 							// iterate over the arguments of the call expression
 							for _, arg := range index.Args {
 								if !isIndexTrackable(arg) {
