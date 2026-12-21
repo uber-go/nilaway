@@ -868,13 +868,18 @@ func testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice() {
 		print(b[0]) //want "sliced into"
 		c := nonNilA[:min(len(nonNilA), 100)]
 		print(c[0])
-	case 4:
-		// [len(x):]
-		b := nilA[len(nilA):]
-		print(b[0]) //want "sliced into"
-		c := nonNilA[len(nonNilA):]
-		print(c[0])
 	}
+}
+
+// testLengthBoundedLowBoundSlicingKeepsElementOffset tests that a length-bounded low bound, which
+// can be nonzero for a nonnil slice, does not map the result's elements onto the original slice's
+// elements at the same index: here t[0] is s[1], which is nonnil, even though s[0] is nil.
+func testLengthBoundedLowBoundSlicingKeepsElementOffset() {
+	s := make([]*int, 2)
+	s[0] = nil
+	s[1] = new(int)
+	t := s[min(len(s), 1):]
+	_ = *t[0]
 }
 
 func testOtherSlicingCreatesNonNilProducerForAnySlice() {
