@@ -514,10 +514,17 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 					Annotation: &annotation.ProduceTriggerTautology{},
 					Expr:       expr,
 				}}}
-		// For slice expressions `b[0:]` and `b[:]`, the result's nilability depends on the
-		// nilability of the original slice. Note that you cannot give empty High in 3-index
-		// slices.
-		case expr.High == nil && (expr.Low == nil || r.Pass().IsZero(expr.Low)):
+		// For slice expressions that start at index zero and whose other indices all evaluate to
+		// zero when `b` is nil, the result's nilability depends on the nilability of the original
+		// slice: slicing a nil slice this way yields nil, and slicing a nonnil slice always yields
+		// a nonnil slice. This covers `b[0:]` and `b[:]` as well as length-bounded forms such as
+		// `b[:len(b)]`, `b[:cap(b)]`, and `b[:min(len(b), n)]` (see isSafeSlicing). Since the
+		// result is returned as the original slice's path, its elements are mapped onto the
+		// original's elements at the same index, which is only correct when the low bound is
+		// zero; length-bounded low bounds such as `b[len(b):]` or `b[min(len(b), 1):]` can be
+		// nonzero for a nonnil slice and fall through to the default case below. Note that you
+		// cannot give empty High in 3-index slices.
+		case (expr.Low == nil || r.Pass().IsZero(expr.Low)) && r.isSafeSlicing(expr):
 			// TODO: for now we directly return the trackable expression of the original slice. We
 			// should instead properly create a trackable expression for the slice expression. See
 			//  for more details.

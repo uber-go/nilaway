@@ -1563,25 +1563,34 @@ func (r *RootAssertionNode) isType(expr ast.Expr) bool {
 // provably evaluates to zero for a nil slice. Besides compile-time zero indices (e.g., [:0], [:0:0],
 // [0:0:0]), this also covers indices bounded by the length of the slice (e.g., `x[:len(x)]` or
 // `x[:min(len(x), 100)]`), since len(x) == 0 for a nil slice forces such indices to zero.
+//
+// Indices bounded by the capacity of the slice (e.g., `x[:cap(x)]`) are equally zero for a nil
+// slice, but they are only accepted when the low index is absent or zero. Only then does
+// ParseExprAsProducer give the result the nilability of the original slice; with a possibly
+// nonzero low index (e.g., `x[cap(x):]` or `x[len(x):cap(x)]`) the result would be treated as
+// nonnil, so accepting the slicing would hide that a nil slice yields a nil result.
 func (r *RootAssertionNode) isSafeSlicing(expr *ast.SliceExpr) bool {
-	return r.isSafeSliceIndex(expr.Low, expr.X) &&
-		r.isSafeSliceIndex(expr.High, expr.X) &&
-		r.isSafeSliceIndex(expr.Max, expr.X)
+	allowCap := expr.Low == nil || r.Pass().IsZero(expr.Low)
+	return r.isSafeSliceIndex(expr.Low, expr.X, allowCap) &&
+		r.isSafeSliceIndex(expr.High, expr.X, allowCap) &&
+		r.isSafeSliceIndex(expr.Max, expr.X, allowCap)
 }
 
 // isSafeSliceIndex returns true if `index` is safe to use as a slicing index for the potentially
 // nil slice `slice`, meaning it provably evaluates to zero when `slice` is nil. An absent index
 // (nil) and a compile-time zero are always safe, as is an index that is provably bounded by the
-// length of `slice` (see isLengthBoundedSliceIndex).
-func (r *RootAssertionNode) isSafeSliceIndex(index, slice ast.Expr) bool {
-	return index == nil || r.Pass().IsZero(index) || r.isLengthBoundedSliceIndex(index, slice)
+// length of `slice` (see isLengthBoundedSliceIndex). If allowCap is true, `cap(slice)` counts as
+// length-bounded too.
+func (r *RootAssertionNode) isSafeSliceIndex(index, slice ast.Expr, allowCap bool) bool {
+	return index == nil || r.Pass().IsZero(index) || r.isLengthBoundedSliceIndex(index, slice, allowCap)
 }
 
 // isLengthBoundedSliceIndex returns true if `index` is provably bounded by the length of `slice`,
 // i.e., `index <= len(slice)`. Since a nil slice has len == 0, such an index evaluates to zero when
-// the slice is nil, making the slicing safe. The recognized patterns are `len(slice)`, `min(...)`
-// where at least one argument is length-bounded, and `max(...)` where every argument is length-bounded.
-func (r *RootAssertionNode) isLengthBoundedSliceIndex(index, slice ast.Expr) bool {
+// the slice is nil, making the slicing safe. The recognized patterns are `len(slice)`, `cap(slice)`
+// (only if allowCap is true), `min(...)` where at least one argument is length-bounded, and
+// `max(...)` where every argument is length-bounded.
+func (r *RootAssertionNode) isLengthBoundedSliceIndex(index, slice ast.Expr, allowCap bool) bool {
 	call, ok := ast.Unparen(index).(*ast.CallExpr)
 	if !ok {
 		return false
@@ -1595,17 +1604,21 @@ func (r *RootAssertionNode) isLengthBoundedSliceIndex(index, slice ast.Expr) boo
 		// `len(slice)`, where the argument is the same slice expression being sliced, is zero for a
 		// nil slice.
 		return len(call.Args) == 1 && r.eqStable(call.Args[0], slice)
+	case typeshelper.BuiltinCap:
+		// `cap(slice)`, where the argument is the same slice expression being sliced, is zero for a
+		// nil slice as well.
+		return allowCap && len(call.Args) == 1 && r.eqStable(call.Args[0], slice)
 	case typeshelper.BuiltinMin:
 		// `min(...)` is length-bounded if at least one of its arguments is.
 		for _, arg := range call.Args {
-			if r.isLengthBoundedSliceIndex(arg, slice) {
+			if r.isLengthBoundedSliceIndex(arg, slice, allowCap) {
 				return true
 			}
 		}
 	case typeshelper.BuiltinMax:
 		// `max(...)` is length-bounded only if all of its arguments are.
 		for _, arg := range call.Args {
-			if !r.isLengthBoundedSliceIndex(arg, slice) {
+			if !r.isLengthBoundedSliceIndex(arg, slice, allowCap) {
 				return false
 			}
 		}
@@ -1673,6 +1686,11 @@ func (r *RootAssertionNode) eqStable(left, right ast.Expr) bool {
 		return false
 	case *ast.UnaryExpr:
 		if right, ok := right.(*ast.UnaryExpr); ok {
+			// Each channel receive (`<-ch`) takes a separate value from the channel, so two receive
+			// expressions never denote the same value, even when they are syntactically identical.
+			if left.Op == token.ARROW || right.Op == token.ARROW {
+				return false
+			}
 			return left.Op == right.Op && r.eqStable(left.X, right.X)
 		}
 		return false

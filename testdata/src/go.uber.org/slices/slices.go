@@ -610,7 +610,7 @@ func testLengthBoundedSlicingDoesNotCreateConsumersForNilableSlice() []int {
 
 // testLengthBoundedSlicingCreatesConsumer tests that indices not bounded by the sliced slice's
 // length still create a consumer trigger. This includes len/cap of a *different* slice (not tied to
-// the sliced slice's nilness), cap of the sliced slice (cap is not treated as length-bounded), and
+// the sliced slice's nilness), and
 // max(...) where some argument is not length-bounded.
 func testLengthBoundedSlicingCreatesConsumer() []int {
 	var nilA, b []int
@@ -633,13 +633,50 @@ func testLengthBoundedSlicingCreatesConsumer() []int {
 		b = nilA[:max(len(nilA), len(other))]         //want "sliced into"
 		b = nilA[:max(len(nilA), min(n, 100))]        //want "sliced into"
 		b = nilA[:max(min(len(other), 5), len(nilA))] //want "sliced into"
-	case 5:
-		// cap(x) is not treated as length-bounded.
-		b = nilA[:cap(nilA)]           //want "sliced into"
-		b = nilA[cap(nilA):]           //want "sliced into"
-		b = nilA[:min(cap(nilA), 100)] //want "sliced into"
 	}
 	return b
+}
+
+// testCapBoundedSlicingDoesNotCreateConsumers tests that indices bounded by the capacity of the
+// sliced slice do not create a consumer trigger when the low index is absent or zero, since
+// cap(x) == 0 for a nil slice.
+func testCapBoundedSlicingDoesNotCreateConsumers() []int {
+	var nilA, b []int
+	switch 0 {
+	case 1:
+		b = nilA[:cap(nilA)]
+		b = nilA[0:cap(nilA)]
+		b = nilA[:min(cap(nilA), 100)]
+		b = nilA[:max(cap(nilA), len(nilA))]
+		b = nilA[:len(nilA):cap(nilA)]
+	}
+	return b
+}
+
+// testCapBoundedSlicingWithNonzeroLowIndexCreatesConsumer tests that a cap-bounded index is not
+// accepted when the low index may be nonzero for a nonnil slice. The result of such slicing is
+// treated as nonnil, so accepting it would hide that slicing a nil slice yields nil.
+func testCapBoundedSlicingWithNonzeroLowIndexCreatesConsumer() []int {
+	var nilA, b []int
+	switch 0 {
+	case 1:
+		b = nilA[cap(nilA):]                    //want "sliced into"
+		b = nilA[min(cap(nilA), 1):]            //want "sliced into"
+		b = nilA[len(nilA):cap(nilA)]           //want "sliced into"
+		b = nilA[len(nilA):len(nilA):cap(nilA)] //want "sliced into"
+	}
+	return b
+}
+
+// testLengthBoundedSlicingOfSeparateReceivesCreatesConsumer tests that two receives from the same
+// channel are not treated as the same slice: in `(<-ch)[:cap(<-ch)]` the receive inside cap may
+// take a different, nonnil slice than the possibly nil one being sliced, so the index is not
+// bounded by the length of the sliced slice and the slicing still creates a consumer trigger.
+// nilable(<-ch)
+func testLengthBoundedSlicingOfSeparateReceivesCreatesConsumer(ch chan []int) {
+	_ = (<-ch)[:cap(<-ch)]           //want "sliced into"
+	_ = (<-ch)[:len(<-ch)]           //want "sliced into"
+	_ = (<-ch)[:min(len(<-ch), 100)] //want "sliced into"
 }
 
 // testLengthBoundedSlicingWithParensDoesNotCreateConsumers tests that parenthesized forms of the
@@ -683,7 +720,7 @@ func testLengthBoundedSlicingWithParensCreatesConsumer() []int {
 	case 2:
 		b = nilA[:len((other))] //want "sliced into"
 	case 3:
-		b = nilA[:(cap(nilA))] //want "sliced into"
+		b = nilA[:(cap(other))] //want "sliced into"
 	}
 	return b
 }
@@ -822,6 +859,67 @@ func testCertainSlicingPreserveNilabilityOfOriginalSlice() {
 		c := nonNilA[:]
 		print(c[0])
 	}
+}
+
+// testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice tests that length-bounded slicing,
+// which does not create a consumer for the sliced slice, still yields a result as nilable as the
+// original slice: slicing a nil slice this way gives nil, slicing a nonnil one gives a nonnil slice.
+func testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice() {
+	var nilA, nonNilA []int = nil, []int{1}
+	switch 0 {
+	case 1:
+		// [:cap(x)]
+		b := nilA[:cap(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:cap(nonNilA)]
+		print(c[0])
+	case 2:
+		// [:len(x)]
+		b := nilA[:len(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:len(nonNilA)]
+		print(c[0])
+	case 3:
+		// [:min(len(x), n)]
+		b := nilA[:min(len(nilA), 100)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:min(len(nonNilA), 100)]
+		print(c[0])
+	case 4:
+		// [:len(x):cap(x)]
+		b := nilA[:len(nilA):cap(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:len(nonNilA):cap(nonNilA)]
+		print(c[0])
+	}
+}
+
+// testLengthBoundedLowIndexSlicingTreatsResultAsNonnil pins the behaviour for a length-bounded low
+// index, which can be nonzero for a nonnil slice. The slicing creates no consumer, and the result is
+// treated as nonnil, because reusing the original slice's path would map b[i] onto nilA[i].
+// TODO: give such results the shallow nilability of the original slice without its elements, so
+// that the nil index accesses below are reported.
+func testLengthBoundedLowIndexSlicingTreatsResultAsNonnil() {
+	var nilA []int
+	switch 0 {
+	case 1:
+		b := nilA[len(nilA):]
+		print(b[0])
+	case 2:
+		b := nilA[min(len(nilA), 1):]
+		print(b[0])
+	}
+}
+
+// testLengthBoundedLowBoundSlicingKeepsElementOffset tests that a length-bounded low bound, which
+// can be nonzero for a nonnil slice, does not map the result's elements onto the original slice's
+// elements at the same index: here t[0] is s[1], which is nonnil, even though s[0] is nil.
+func testLengthBoundedLowBoundSlicingKeepsElementOffset() {
+	s := make([]*int, 2)
+	s[0] = nil
+	s[1] = new(int)
+	t := s[min(len(s), 1):]
+	_ = *t[0]
 }
 
 func testOtherSlicingCreatesNonNilProducerForAnySlice() {
