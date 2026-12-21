@@ -16,6 +16,7 @@ package assertiontree
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"go.uber.org/nilaway/assertion/anonymousfunc"
@@ -66,6 +67,9 @@ type FunctionContext struct {
 	// funcContracts stores the function contracts of all the functions.
 	funcContracts functioncontracts.Map
 
+	// guardedReceiverCalls maps call positions to results known to be non-nil from a receiver field test.
+	guardedReceiverCalls map[token.Pos]bool
+
 	// boundaryFieldEffects is the package-level boundary summary computed by the struct field effects
 	// analyzer. Read-only here and always non-nil (empty when the analysis is disabled): the boundary
 	// field binding consults the read-path accessors to bind only the field paths a boundary actually
@@ -107,6 +111,7 @@ func NewFunctionContext(
 	funcLitMap map[*ast.FuncLit]*anonymousfunc.FuncLitInfo,
 	pkgFakeIdentMap map[*ast.Ident]types.Object,
 	funcContracts functioncontracts.Map,
+	guardedReceiverCalls map[token.Pos]bool,
 	effects *structfieldeffects.BoundaryFieldEffects,
 ) FunctionContext {
 	// Keep effects non-nil so the boundary lookups never need a nil guard; an empty summary
@@ -125,6 +130,7 @@ func NewFunctionContext(
 		funcLitMap:              funcLitMap,
 		pkgFakeIdentMap:         pkgFakeIdentMap,
 		funcContracts:           funcContracts,
+		guardedReceiverCalls:    guardedReceiverCalls,
 		boundaryFieldEffects:    effects,
 		declaringIdentCache:     make(map[types.Object]*ast.Ident),
 		nonceGenerator:          nonceGenerator,

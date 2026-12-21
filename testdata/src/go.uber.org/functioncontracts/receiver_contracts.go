@@ -210,3 +210,88 @@ func testRecvImplicitAddrNilablePtr() {
 	v := s.self()
 	_ = *v // want "result 0 of `self\\(\\)`.* dereferenced"
 }
+
+// A receiver field can determine whether a method returns its receiver or nil (issue #599).
+type element struct {
+	ptr, other bool
+	x          int
+}
+
+func (t *element) Elem() *element {
+	if t.ptr {
+		return t
+	}
+	return nil
+}
+
+func testGuardedElem(t *element) int {
+	if !t.ptr {
+		return 0
+	}
+	return t.Elem().x
+}
+
+func testUnguardedElem(t *element) int {
+	return t.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+}
+
+func testElemWrongBranch(t *element) int {
+	if t.ptr {
+		return 0
+	}
+	return t.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+}
+
+func testElemWrongField(t *element) int {
+	if t.other {
+		return t.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+	}
+	return 0
+}
+
+func testElemWrongReceiver(t, u *element) int {
+	if t.ptr {
+		return u.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+	}
+	return 0
+}
+
+func testElemChangedField(t *element) int {
+	if t.ptr {
+		v := t.Elem()
+		t.ptr = false
+		_ = v.x
+		return t.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+	}
+	return 0
+}
+
+// The explicit nil check still guards the second call.
+func testCheckedElem(t *element) int {
+	if t.ptr && t.Elem() != nil {
+		return t.Elem().x
+	}
+	return 0
+}
+
+func testElemAfterJoin(t *element, skip bool) int {
+	if !skip && !t.ptr {
+		return 0
+	}
+	return t.Elem().x // want "result 0 of `Elem\\(\\)` accessed field `x`"
+}
+
+func (t *element) reset() *element {
+	t.ptr = false
+	if t.ptr {
+		return t
+	}
+	return nil
+}
+
+func testElemMutatingMethod(t *element) int {
+	if t.ptr {
+		return t.reset().x // want "result 0 of `reset\\(\\)` accessed field `x`"
+	}
+	return 0
+}
