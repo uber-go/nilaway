@@ -651,6 +651,17 @@ func testCapBoundedSlicingDoesNotCreateConsumers() []int {
 	return b
 }
 
+// testLengthBoundedSlicingOfSeparateReceivesCreatesConsumer tests that two receives from the same
+// channel are not treated as the same slice: in `(<-ch)[:cap(<-ch)]` the receive inside cap may
+// take a different, nonnil slice than the possibly nil one being sliced, so the index is not
+// bounded by the length of the sliced slice and the slicing still creates a consumer trigger.
+// nilable(<-ch)
+func testLengthBoundedSlicingOfSeparateReceivesCreatesConsumer(ch chan []int) {
+	_ = (<-ch)[:cap(<-ch)]           //want "sliced into"
+	_ = (<-ch)[:len(<-ch)]           //want "sliced into"
+	_ = (<-ch)[:min(len(<-ch), 100)] //want "sliced into"
+}
+
 // testLengthBoundedSlicingWithParensDoesNotCreateConsumers tests that parenthesized forms of the
 // length-bounded slicing patterns are still recognized as safe, since the analysis strips
 // parentheses around the index expression, the called builtin, the builtin's argument, and the
@@ -829,6 +840,39 @@ func testCertainSlicingPreserveNilabilityOfOriginalSlice() {
 		b := nilA[:]
 		print(b[0]) //want "sliced into"
 		c := nonNilA[:]
+		print(c[0])
+	}
+}
+
+// testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice tests that length-bounded slicing,
+// which does not create a consumer for the sliced slice, still yields a result as nilable as the
+// original slice: slicing a nil slice this way gives nil, slicing a nonnil one gives a nonnil slice.
+func testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice() {
+	var nilA, nonNilA []int = nil, []int{1}
+	switch 0 {
+	case 1:
+		// [:cap(x)]
+		b := nilA[:cap(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:cap(nonNilA)]
+		print(c[0])
+	case 2:
+		// [:len(x)]
+		b := nilA[:len(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:len(nonNilA)]
+		print(c[0])
+	case 3:
+		// [:min(len(x), n)]
+		b := nilA[:min(len(nilA), 100)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:min(len(nonNilA), 100)]
+		print(c[0])
+	case 4:
+		// [len(x):]
+		b := nilA[len(nilA):]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[len(nonNilA):]
 		print(c[0])
 	}
 }

@@ -1673,6 +1673,11 @@ func (r *RootAssertionNode) eqStable(left, right ast.Expr) bool {
 		return false
 	case *ast.UnaryExpr:
 		if right, ok := right.(*ast.UnaryExpr); ok {
+			// Each channel receive (`<-ch`) takes a separate value from the channel, so two receive
+			// expressions never denote the same value, even when they are syntactically identical.
+			if left.Op == token.ARROW || right.Op == token.ARROW {
+				return false
+			}
 			return left.Op == right.Op && r.eqStable(left.X, right.X)
 		}
 		return false
