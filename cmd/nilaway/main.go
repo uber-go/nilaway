@@ -110,6 +110,9 @@ func parseFilePrefixes(s string) ([]string, error) {
 		}
 		list = append(list, p)
 	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("no file prefixes found in %q", s)
+	}
 	return list, nil
 }
 

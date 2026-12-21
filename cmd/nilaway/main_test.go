@@ -143,7 +143,6 @@ func TestParseFilePrefixesIgnoresEmptyEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{a, b}, got)
 
-	got, err = parseFilePrefixes(",")
-	require.NoError(t, err)
-	require.Empty(t, got)
+	_, err = parseFilePrefixes(",")
+	require.Error(t, err)
 }

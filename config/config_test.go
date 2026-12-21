@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/analysis"
 )
 
 func TestSplitList(t *testing.T) {
@@ -43,4 +44,16 @@ func TestSplitList(t *testing.T) {
 			require.Equal(t, tt.want, splitList(tt.in))
 		})
 	}
+}
+
+func TestRunKeepsDefaultIncludeWhenFlagHasNoEntries(t *testing.T) { //nolint:paralleltest
+	require.NoError(t, Analyzer.Flags.Set(IncludePkgsFlag, ","))
+	t.Cleanup(func() { _ = Analyzer.Flags.Set(IncludePkgsFlag, "") })
+
+	res, err := run(&analysis.Pass{Analyzer: Analyzer})
+	require.NoError(t, err)
+
+	conf, ok := res.(*Config)
+	require.True(t, ok)
+	require.Equal(t, []string{""}, conf.includePkgs)
 }
