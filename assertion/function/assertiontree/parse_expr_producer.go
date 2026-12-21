@@ -430,7 +430,35 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			// this could result from calling a function returned anonymously from another function, such as f(4)(3), and
 			// although theoretically we should track that, we're going to leave it as an unhandled edge case for now
 			// TODO: consider handling this case (and similar case in backPropAcrossReturn)
-			return nil, nil
+			//
+			// One shape is handled: a call through a returned function value whose signature
+			// follows the error-returning pattern, e.g. `v, err := factory()()`. Without
+			// producers its results would be reported as unassigned (#600). Nothing is known
+			// about the returned function, so this follows the error-return contract: the
+			// non-error results are nonnil only where the error check guards them (an unguarded
+			// use becomes GuardMissing, see CheckGuardOnFullTrigger), and the error itself is
+			// nilable. A type conversion such as `(func() (*int, error))(f)` yields a single
+			// function value, not the signature's results, so it is excluded.
+			if r.Pass().TypesInfo.Types[expr.Fun].IsType() {
+				return nil, nil
+			}
+			sig := typeshelper.GetFuncSignature(r.Pass().TypesInfo.TypeOf(expr.Fun))
+			if sig == nil || !typeshelper.FuncIsErrReturning(sig) {
+				return nil, nil
+			}
+			numResults := sig.Results().Len()
+			producers := make([]producer.ParsedProducer, numResults)
+			for i := range producers {
+				var ann annotation.ProducingAnnotationTrigger = &annotation.ProduceTriggerNever{NeedsGuard: true}
+				if i == numResults-1 {
+					ann = &annotation.ProduceTriggerTautology{}
+				}
+				producers[i] = producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
+					Annotation: ann,
+					Expr:       expr,
+				}}
+			}
+			return nil, producers
 		}
 	case *ast.IndexExpr:
 		recv, rproducers := r.ParseExprAsProducer(expr.X, false)
