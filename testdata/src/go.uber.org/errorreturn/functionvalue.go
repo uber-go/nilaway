@@ -70,3 +70,24 @@ func unguardedNamedFuncValue(s *NamedFuncValueS) {
 	_ = err
 	_ = *v //want "lacking guarding"
 }
+
+func newFuncValue() func() (*int, error) {
+	return func() (*int, error) { return new(int), nil }
+}
+
+// a call through a function value returned by another call gives every result a producer
+func callReturnedFuncValue() (*int, error) {
+	v, err := newFuncValue()()
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func useCallReturnedFuncValue() int {
+	v, err := callReturnedFuncValue()
+	if err != nil {
+		return 0
+	}
+	return *v
+}

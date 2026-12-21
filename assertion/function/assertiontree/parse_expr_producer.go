@@ -430,7 +430,18 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			// this could result from calling a function returned anonymously from another function, such as f(4)(3), and
 			// although theoretically we should track that, we're going to leave it as an unhandled edge case for now
 			// TODO: consider handling this case (and similar case in backPropAcrossReturn)
-			return nil, nil
+			sig := typeshelper.GetFuncSignature(r.Pass().TypesInfo.TypeOf(expr.Fun))
+			if sig == nil || sig.Results().Len() < 2 {
+				return nil, nil
+			}
+			producers := make([]producer.ParsedProducer, sig.Results().Len())
+			for i := range producers {
+				producers[i] = producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
+					Annotation: &annotation.TrustedFuncNonnil{ProduceTriggerNever: &annotation.ProduceTriggerNever{}},
+					Expr:       expr,
+				}}
+			}
+			return nil, producers
 		}
 	case *ast.IndexExpr:
 		recv, rproducers := r.ParseExprAsProducer(expr.X, false)
