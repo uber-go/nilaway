@@ -638,15 +638,32 @@ func testLengthBoundedSlicingCreatesConsumer() []int {
 }
 
 // testCapBoundedSlicingDoesNotCreateConsumers tests that indices bounded by the capacity of the
-// sliced slice do not create a consumer trigger, since cap(x) == 0 for a nil slice.
+// sliced slice do not create a consumer trigger when the low index is absent or zero, since
+// cap(x) == 0 for a nil slice.
 func testCapBoundedSlicingDoesNotCreateConsumers() []int {
 	var nilA, b []int
 	switch 0 {
 	case 1:
 		b = nilA[:cap(nilA)]
-		b = nilA[cap(nilA):]
+		b = nilA[0:cap(nilA)]
 		b = nilA[:min(cap(nilA), 100)]
 		b = nilA[:max(cap(nilA), len(nilA))]
+		b = nilA[:len(nilA):cap(nilA)]
+	}
+	return b
+}
+
+// testCapBoundedSlicingWithNonzeroLowIndexCreatesConsumer tests that a cap-bounded index is not
+// accepted when the low index may be nonzero for a nonnil slice. The result of such slicing is
+// treated as nonnil, so accepting it would hide that slicing a nil slice yields nil.
+func testCapBoundedSlicingWithNonzeroLowIndexCreatesConsumer() []int {
+	var nilA, b []int
+	switch 0 {
+	case 1:
+		b = nilA[cap(nilA):]                    //want "sliced into"
+		b = nilA[min(cap(nilA), 1):]            //want "sliced into"
+		b = nilA[len(nilA):cap(nilA)]           //want "sliced into"
+		b = nilA[len(nilA):len(nilA):cap(nilA)] //want "sliced into"
 	}
 	return b
 }
@@ -868,6 +885,29 @@ func testLengthBoundedSlicingPreservesNilabilityOfOriginalSlice() {
 		print(b[0]) //want "sliced into"
 		c := nonNilA[:min(len(nonNilA), 100)]
 		print(c[0])
+	case 4:
+		// [:len(x):cap(x)]
+		b := nilA[:len(nilA):cap(nilA)]
+		print(b[0]) //want "sliced into"
+		c := nonNilA[:len(nonNilA):cap(nonNilA)]
+		print(c[0])
+	}
+}
+
+// testLengthBoundedLowIndexSlicingTreatsResultAsNonnil pins the behaviour for a length-bounded low
+// index, which can be nonzero for a nonnil slice. The slicing creates no consumer, and the result is
+// treated as nonnil, because reusing the original slice's path would map b[i] onto nilA[i].
+// TODO: give such results the shallow nilability of the original slice without its elements, so
+// that the nil index accesses below are reported.
+func testLengthBoundedLowIndexSlicingTreatsResultAsNonnil() {
+	var nilA []int
+	switch 0 {
+	case 1:
+		b := nilA[len(nilA):]
+		print(b[0])
+	case 2:
+		b := nilA[min(len(nilA), 1):]
+		print(b[0])
 	}
 }
 
