@@ -610,7 +610,7 @@ func testLengthBoundedSlicingDoesNotCreateConsumersForNilableSlice() []int {
 
 // testLengthBoundedSlicingCreatesConsumer tests that indices not bounded by the sliced slice's
 // length still create a consumer trigger. This includes len/cap of a *different* slice (not tied to
-// the sliced slice's nilness), cap of the sliced slice (cap is not treated as length-bounded), and
+// the sliced slice's nilness), and
 // max(...) where some argument is not length-bounded.
 func testLengthBoundedSlicingCreatesConsumer() []int {
 	var nilA, b []int
@@ -633,11 +633,20 @@ func testLengthBoundedSlicingCreatesConsumer() []int {
 		b = nilA[:max(len(nilA), len(other))]         //want "sliced into"
 		b = nilA[:max(len(nilA), min(n, 100))]        //want "sliced into"
 		b = nilA[:max(min(len(other), 5), len(nilA))] //want "sliced into"
-	case 5:
-		// cap(x) is not treated as length-bounded.
-		b = nilA[:cap(nilA)]           //want "sliced into"
-		b = nilA[cap(nilA):]           //want "sliced into"
-		b = nilA[:min(cap(nilA), 100)] //want "sliced into"
+	}
+	return b
+}
+
+// testCapBoundedSlicingDoesNotCreateConsumers tests that indices bounded by the capacity of the
+// sliced slice do not create a consumer trigger, since cap(x) == 0 for a nil slice.
+func testCapBoundedSlicingDoesNotCreateConsumers() []int {
+	var nilA, b []int
+	switch 0 {
+	case 1:
+		b = nilA[:cap(nilA)]
+		b = nilA[cap(nilA):]
+		b = nilA[:min(cap(nilA), 100)]
+		b = nilA[:max(cap(nilA), len(nilA))]
 	}
 	return b
 }
@@ -683,7 +692,7 @@ func testLengthBoundedSlicingWithParensCreatesConsumer() []int {
 	case 2:
 		b = nilA[:len((other))] //want "sliced into"
 	case 3:
-		b = nilA[:(cap(nilA))] //want "sliced into"
+		b = nilA[:(cap(other))] //want "sliced into"
 	}
 	return b
 }

@@ -38,6 +38,9 @@ var BoolType = types.Universe.Lookup("bool").Type()
 // BuiltinLen is the builtin "len" function object.
 var BuiltinLen = types.Universe.Lookup("len")
 
+// BuiltinCap is the builtin "cap" function object.
+var BuiltinCap = types.Universe.Lookup("cap")
+
 // BuiltinMin is the builtin "min" function object.
 var BuiltinMin = types.Universe.Lookup("min")
 

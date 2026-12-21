@@ -1561,8 +1561,8 @@ func (r *RootAssertionNode) isType(expr ast.Expr) bool {
 // isSafeSlicing returns if the given slice expression is a special case that will not cause panic
 // even when the slice itself is nil. This holds when each of the present low, high, and max indices
 // provably evaluates to zero for a nil slice. Besides compile-time zero indices (e.g., [:0], [:0:0],
-// [0:0:0]), this also covers indices bounded by the length of the slice (e.g., `x[:len(x)]` or
-// `x[:min(len(x), 100)]`), since len(x) == 0 for a nil slice forces such indices to zero.
+// [0:0:0]), this also covers indices bounded by the length of the slice (e.g., `x[:len(x)]`, `x[:cap(x)]`, or
+// `x[:min(len(x), 100)]`), since len(x) == cap(x) == 0 for a nil slice forces such indices to zero.
 func (r *RootAssertionNode) isSafeSlicing(expr *ast.SliceExpr) bool {
 	return r.isSafeSliceIndex(expr.Low, expr.X) &&
 		r.isSafeSliceIndex(expr.High, expr.X) &&
@@ -1591,9 +1591,9 @@ func (r *RootAssertionNode) isLengthBoundedSliceIndex(index, slice ast.Expr) boo
 		return false
 	}
 	switch r.ObjectOf(fun) {
-	case typeshelper.BuiltinLen:
-		// `len(slice)`, where the argument is the same slice expression being sliced, is zero for a
-		// nil slice.
+	case typeshelper.BuiltinLen, typeshelper.BuiltinCap:
+		// `len(slice)` and `cap(slice)`, where the argument is the same slice expression being
+		// sliced, are zero for a nil slice.
 		return len(call.Args) == 1 && r.eqStable(call.Args[0], slice)
 	case typeshelper.BuiltinMin:
 		// `min(...)` is length-bounded if at least one of its arguments is.
