@@ -158,10 +158,10 @@ func (p *Preprocessor) restructureOnNoReturnCall(block *cfg.Block) {
 		}
 
 		if hook.IsNoReturnCall(p.pass, call) {
-			// Keep the call since its receiver and arguments are evaluated.
-			// Even a block with no successors can contain an unreachable suffix.
-			block.Nodes = block.Nodes[:i+1]
-			block.Succs = nil
+			// Keep the call to analyze its receiver and arguments. In `s.tb.Fatal(*p)`,
+			// Go evaluates both `s.tb` and `*p` before entering `Fatal`.
+			block.Nodes = block.Nodes[:i+1] // The rest of the nodes are now unreachable.
+			block.Succs = nil               // There will be no successor block.
 			return
 		}
 	}
