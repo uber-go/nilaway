@@ -147,10 +147,6 @@ func copyGraph(graph *cfg.CFG) *cfg.CFG {
 }
 
 func (p *Preprocessor) restructureOnNoReturnCall(block *cfg.Block) {
-	if len(block.Nodes) == 0 || len(block.Succs) == 0 {
-		return
-	}
-
 	for i, node := range block.Nodes {
 		expr, ok := node.(*ast.ExprStmt)
 		if !ok {
@@ -162,8 +158,10 @@ func (p *Preprocessor) restructureOnNoReturnCall(block *cfg.Block) {
 		}
 
 		if hook.IsNoReturnCall(p.pass, call) {
-			block.Nodes = block.Nodes[:i] // The rest of the nodes are now unreachable.
-			block.Succs = nil             // There will be no successor block.
+			// Keep the call to analyze its receiver and arguments. In `s.tb.Fatal(*p)`,
+			// Go evaluates both `s.tb` and `*p` before entering `Fatal`.
+			block.Nodes = block.Nodes[:i+1] // The rest of the nodes are now unreachable.
+			block.Succs = nil               // There will be no successor block.
 			return
 		}
 	}

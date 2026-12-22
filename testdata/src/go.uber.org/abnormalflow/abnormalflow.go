@@ -32,6 +32,31 @@ type testReporter struct{ *testing.T }
 // Fatal shadows testing.T's promoted method and returns after reporting the error.
 func (r testReporter) Fatal(args ...any) { r.Error(args...) }
 
+// The receiver and arguments are evaluated before a call terminates execution.
+func testTerminatingCall(msg string, t *testing.T, tb testing.TB) {
+	var p *int
+	switch msg {
+	case "panic":
+		panic(*p) //want "unassigned variable `p` dereferenced"
+	case "os.Exit":
+		os.Exit(*p) //want "unassigned variable `p` dereferenced"
+	case "log.Fatal":
+		log.Fatal(*p) //want "unassigned variable `p` dereferenced"
+	case "testing.T.Fatal":
+		t.Fatal(*p) //want "unassigned variable `p` dereferenced"
+	case "testing.TB.Fatal":
+		tb.Fatal(*p) //want "unassigned variable `p` dereferenced"
+	case "testing.TB.Fatal before return":
+		tb.Fatal(*p) //want "unassigned variable `p` dereferenced"
+		print(*p)
+		return // Give this block no successors even before preprocessing.
+	case "nil receiver":
+		var reporter testing.TB
+		reporter.Fatal("stop") //want "unassigned variable `reporter` called `Fatal"
+	}
+	print("done")
+}
+
 func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F, tb testing.TB) {
 	var nilable *int
 	switch msg {
@@ -177,8 +202,7 @@ func testBeforeTermination(msg string, t *testing.T) {
 	print("done")
 }
 
-// Both branches terminate. Backpropagation must still reach their predecessor
-// even when the no-return hook leaves both blocks empty.
+// Both branches terminate. Backpropagation must still reach their predecessor.
 func testBeforeTerminatingBranches(stop bool, tb testing.TB) {
 	var p *int
 	print(*p) //want "unassigned variable `p` dereferenced"
