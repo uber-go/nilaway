@@ -709,8 +709,6 @@ func blocksAndPreprocessingFromCFG(functionContext FunctionContext, graph *cfg.C
 	pass := functionContext.pass
 
 	// Start backpropagation at returns, no-return calls and self-loops.
-	// A no-return hook can leave a block empty, but its predecessors still
-	// need a path to the synthetic exit.
 	exit := &cfg.Block{Index: int32(len(graph.Blocks)), Live: true}
 	for _, block := range graph.Blocks {
 		if !block.Live {
