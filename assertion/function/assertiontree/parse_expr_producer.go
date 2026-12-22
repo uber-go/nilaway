@@ -651,6 +651,10 @@ func (r *RootAssertionNode) getFuncReturnProducers(ident *ast.Ident, expr *ast.C
 			}
 		}
 
+		if r.functionContext.guardedReceiverCalls[expr.Lparen] {
+			shallowAnnotation = &annotation.ProduceTriggerNever{}
+		}
+
 		producers[i] = producer.DeepParsedProducer{
 			ShallowProducer: &annotation.ProduceTrigger{
 				Annotation: shallowAnnotation,

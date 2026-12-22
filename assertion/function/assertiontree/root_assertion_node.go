@@ -373,16 +373,24 @@ func newRootAssertionNode(exprNonceMap guard.ExprNonceMap, functionContext Funct
 	}
 }
 
-// using information from self (pass and funcDecl only) - turn a path into a new assertion tree starting
-// at a new root. Except for that new root, all nodes are preserved so they can still be accessed as before
-// the call. The new root is returned
-func (r *RootAssertionNode) linkPath(path TrackableExpr) *RootAssertionNode {
+// linkPath builds a new assertion tree from the given path and attaches the consumers
+// to its last node. The caller can still add children before merging the tree into r.
+func (r *RootAssertionNode) linkPath(path TrackableExpr, consumers []*annotation.ConsumeTrigger) *RootAssertionNode {
 	root := newRootAssertionNode(make(guard.ExprNonceMap), r.functionContext)
 	var currNode AssertionNode = root // use this currNode to build a linear tree to merge into r
 	for _, node := range path {
 		currNode.SetChildren([]AssertionNode{node})
 		node.SetParent(currNode)
 		currNode = node
+	}
+	currNode.SetConsumeTriggers(consumers)
+	// Resolve only this call's consumers before merging with other calls to the same
+	// method. Keep the path for explicit nil checks and accesses to result fields.
+	if f, ok := currNode.(*funcAssertionNode); ok && f.call != nil && r.functionContext.guardedReceiverCalls[f.call.Lparen] {
+		root.matchConsumeTriggers(f, &annotation.ProduceTrigger{
+			Annotation: &annotation.ProduceTriggerNever{},
+			Expr:       f.call,
+		})
 	}
 	return root
 }
@@ -423,8 +431,7 @@ func (r *RootAssertionNode) AddConsumption(consumer *annotation.ConsumeTrigger) 
 		})
 	} else {
 		// we're adding a fresh node to the assertion tree to represent this consumption!
-		newRoot := r.linkPath(path)
-		path[len(path)-1].SetConsumeTriggers([]*annotation.ConsumeTrigger{consumer})
+		newRoot := r.linkPath(path, []*annotation.ConsumeTrigger{consumer})
 		// merge it in - increasing the set of consumeTrigges as far as the path already exists
 		// in the assertion tree and extending the tree beyond that
 		// TODO - possibly avoid merging in a whole new path
@@ -1314,9 +1321,8 @@ func (r *RootAssertionNode) LiftFromPath(path TrackableExpr) (AssertionNode, boo
 // documentation.
 func (r *RootAssertionNode) LandAtPath(path TrackableExpr, node AssertionNode) {
 	if path != nil {
-		newRoot := r.linkPath(path)
+		newRoot := r.linkPath(path, node.ConsumeTriggers())
 		lastNode := path[len(path)-1]
-		lastNode.SetConsumeTriggers(node.ConsumeTriggers())
 
 		// To restrict the assertion tree from growing unboundedly, we add node.children to `newNode` iff
 		// they are not equal to `newNode` itself.
