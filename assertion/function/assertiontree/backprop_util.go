@@ -694,8 +694,7 @@ func composeRootFuncs(f1, f2 RootFunc) RootFunc {
 }
 
 // This takes a cfg, and generates the information we need from it:
-//  1. its set of blocks, but with a "return" block appended that's a successor of every block that returns
-//     we need this as an index of where to start our backpropagation
+//  1. its set of blocks, with a synthetic exit block appended to start backpropagation
 //  2. for conditional branching blocks, add "pre-processing" to insert nil-checks corresponding to
 //     their branch condition. If blocks[i] is a conditional, then preprocessing[i].trueBranchFunc will
 //     be a function to insert the true result of the check and preprocessing[i].falseBranchFunc will
@@ -709,25 +708,20 @@ func blocksAndPreprocessingFromCFG(functionContext FunctionContext, graph *cfg.C
 	[]*cfg.Block, []*preprocessPair) {
 	pass := functionContext.pass
 
-	numBlocks := len(graph.Blocks)
-	// add an empty "return" block
-	blocks := append(graph.Blocks, &cfg.Block{
-		Nodes: nil,
-		Succs: nil,
-		Index: int32(numBlocks),
-		Live:  true,
-	})
-	// add "return" block as a successor for:
-	// - all returning blocks
-	// - while loops (`for <EXPR> {}` or `for {}`)
-	for i := range numBlocks {
-		// TODO: storing `blocks[i].Succs` in a local variable should not be needed. But NilAway complaints about slicing
-		//  of the field `blocks[i].Succs` in the if condition. This should be fixed.
-		succ := blocks[i].Succs
-		if blocks[i].Return() != nil || (len(succ) == 1 && succ[0].Index == blocks[i].Index) {
-			blocks[i].Succs = append(blocks[i].Succs, blocks[numBlocks])
+	// Start backpropagation at returns, no-return calls and self-loops.
+	// A no-return hook can leave a block empty, but its predecessors still
+	// need a path to the synthetic exit.
+	exit := &cfg.Block{Index: int32(len(graph.Blocks)), Live: true}
+	for _, block := range graph.Blocks {
+		if !block.Live {
+			continue
+		}
+		succ := block.Succs
+		if len(succ) == 0 || (len(succ) == 1 && succ[0] == block) {
+			block.Succs = append(succ, exit)
 		}
 	}
+	blocks := append(graph.Blocks, exit)
 
 	// generate pre-processing
 	preprocessing := make([]*preprocessPair, len(blocks))

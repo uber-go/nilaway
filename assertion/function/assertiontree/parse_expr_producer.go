@@ -430,7 +430,35 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			// this could result from calling a function returned anonymously from another function, such as f(4)(3), and
 			// although theoretically we should track that, we're going to leave it as an unhandled edge case for now
 			// TODO: consider handling this case (and similar case in backPropAcrossReturn)
-			return nil, nil
+			//
+			// One shape is handled: a call through a returned function value whose signature
+			// follows the error-returning pattern, e.g. `v, err := factory()()`. Without
+			// producers its results would be reported as unassigned (#600). Nothing is known
+			// about the returned function, so this follows the error-return contract: the
+			// non-error results are nonnil only where the error check guards them (an unguarded
+			// use becomes GuardMissing, see CheckGuardOnFullTrigger), and the error itself is
+			// nilable. A type conversion such as `(func() (*int, error))(f)` yields a single
+			// function value, not the signature's results, so it is excluded.
+			if r.Pass().TypesInfo.Types[expr.Fun].IsType() {
+				return nil, nil
+			}
+			sig := typeshelper.GetFuncSignature(r.Pass().TypesInfo.TypeOf(expr.Fun))
+			if sig == nil || !typeshelper.FuncIsErrReturning(sig) {
+				return nil, nil
+			}
+			numResults := sig.Results().Len()
+			producers := make([]producer.ParsedProducer, numResults)
+			for i := range producers {
+				var ann annotation.ProducingAnnotationTrigger = &annotation.ProduceTriggerNever{NeedsGuard: true}
+				if i == numResults-1 {
+					ann = &annotation.ProduceTriggerTautology{}
+				}
+				producers[i] = producer.ShallowParsedProducer{Producer: &annotation.ProduceTrigger{
+					Annotation: ann,
+					Expr:       expr,
+				}}
+			}
+			return nil, producers
 		}
 	case *ast.IndexExpr:
 		recv, rproducers := r.ParseExprAsProducer(expr.X, false)
@@ -444,6 +472,7 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			// - Index is a variable (e.g., `m[i]`)
 			// - Index is a built-in function (e.g., `m[len(m)-1]`)
 			// - Index is a field selector chain (e.g., `m[g.h.i]`)
+			// - Index is an index expression whose operand and index are themselves trackable (e.g., `m[s[0]]`)
 			// TODO: above non-literal indices should only be considered trackable if no reassignment is found between
 			//  accesses. For example, `i := 0; if m[i] != nil { i = 10; return *m[i] }` should not be considered trackable
 			//  as the index `i` is reassigned between accesses. Towards, we plan to add another analyzer pass based on
@@ -473,6 +502,8 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 					return false
 				case *ast.SelectorExpr:
 					return asthelper.IsFieldSelectorChain(index)
+				case *ast.IndexExpr:
+					return isIndexTrackable(index.X) && isIndexTrackable(index.Index)
 				default:
 					return r.isStable(expr)
 				}
@@ -511,10 +542,17 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 					Annotation: &annotation.ProduceTriggerTautology{},
 					Expr:       expr,
 				}}}
-		// For slice expressions `b[0:]` and `b[:]`, the result's nilability depends on the
-		// nilability of the original slice. Note that you cannot give empty High in 3-index
-		// slices.
-		case expr.High == nil && (expr.Low == nil || r.Pass().IsZero(expr.Low)):
+		// For slice expressions that start at index zero and whose other indices all evaluate to
+		// zero when `b` is nil, the result's nilability depends on the nilability of the original
+		// slice: slicing a nil slice this way yields nil, and slicing a nonnil slice always yields
+		// a nonnil slice. This covers `b[0:]` and `b[:]` as well as length-bounded forms such as
+		// `b[:len(b)]`, `b[:cap(b)]`, and `b[:min(len(b), n)]` (see isSafeSlicing). Since the
+		// result is returned as the original slice's path, its elements are mapped onto the
+		// original's elements at the same index, which is only correct when the low bound is
+		// zero; length-bounded low bounds such as `b[len(b):]` or `b[min(len(b), 1):]` can be
+		// nonzero for a nonnil slice and fall through to the default case below. Note that you
+		// cannot give empty High in 3-index slices.
+		case (expr.Low == nil || r.Pass().IsZero(expr.Low)) && r.isSafeSlicing(expr):
 			// TODO: for now we directly return the trackable expression of the original slice. We
 			// should instead properly create a trackable expression for the slice expression. See
 			//  for more details.

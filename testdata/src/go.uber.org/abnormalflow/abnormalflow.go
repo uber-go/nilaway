@@ -27,6 +27,11 @@ import (
 	"stubs/go.uber.org/zap"
 )
 
+type testReporter struct{ *testing.T }
+
+// Fatal shadows testing.T's promoted method and returns after reporting the error.
+func (r testReporter) Fatal(args ...any) { r.Error(args...) }
+
 func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F, tb testing.TB) {
 	var nilable *int
 	switch msg {
@@ -42,6 +47,12 @@ func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F,
 	case "log.Fatalf":
 		log.Fatalf("foo")
 		print(*nilable)
+	case "log.Fatalln":
+		log.Fatalln("foo")
+		print(*nilable)
+	case "log.Print":
+		log.Print("foo")
+		print(*nilable) //want "unassigned variable `nilable` dereferenced"
 	case "os.Exit":
 		os.Exit(1)
 		print(*nilable)
@@ -50,6 +61,18 @@ func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F,
 		print(*nilable)
 	case "testing.T.Fatal":
 		t.Fatal("foo")
+		print(*nilable)
+	case "testing.T.Error":
+		t.Error("foo")
+		print(*nilable) //want "unassigned variable `nilable` dereferenced"
+	case "testReporter.Fatal":
+		// testReporter.Fatal shadows Fatal on the embedded *testing.T.
+		// It calls Error and returns, so the dereference is reachable.
+		testReporter{t}.Fatal("foo")
+		print(*nilable) //want "unassigned variable `nilable` dereferenced"
+	case "testReporter.Fatalf":
+		// Fatalf is still promoted from *testing.common through *testing.T.
+		testReporter{t}.Fatalf("foo")
 		print(*nilable)
 	case "testing.T.Fatalf":
 		t.Fatalf("foo")
@@ -131,6 +154,41 @@ func testDirectDereference(msg string, t *testing.T, b *testing.B, f *testing.F,
 	}
 }
 
+// A terminating call makes only the statements after it unreachable.
+func testBeforeTermination(msg string, t *testing.T) {
+	var p *int
+	switch msg {
+	case "panic":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		panic("stop")
+	case "runtime.Goexit":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		runtime.Goexit()
+	case "os.Exit":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		os.Exit(1)
+	case "log.Fatal":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		log.Fatal("stop")
+	case "testing.T.Fatal":
+		print(*p) //want "unassigned variable `p` dereferenced"
+		t.Fatal("stop")
+	}
+	print("done")
+}
+
+// Both branches terminate. Backpropagation must still reach their predecessor
+// even when the no-return hook leaves both blocks empty.
+func testBeforeTerminatingBranches(stop bool, tb testing.TB) {
+	var p *int
+	print(*p) //want "unassigned variable `p` dereferenced"
+	if stop {
+		tb.Fatal("stop")
+	} else {
+		tb.Skip("skip")
+	}
+}
+
 func errReturn(a bool) (*int, error) {
 	i := 42
 	if a {
@@ -166,6 +224,11 @@ func testErrReturn(msg string, val bool, t *testing.T, b *testing.B, f *testing.
 	case "log.Fatalf":
 		if err != nil {
 			log.Fatalf("msg %s", err)
+		}
+		print(*ptr)
+	case "log.Fatalln":
+		if err != nil {
+			log.Fatalln(err)
 		}
 		print(*ptr)
 	case "os.Exit":

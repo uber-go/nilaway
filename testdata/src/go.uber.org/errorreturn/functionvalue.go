@@ -70,3 +70,46 @@ func unguardedNamedFuncValue(s *NamedFuncValueS) {
 	_ = err
 	_ = *v //want "lacking guarding"
 }
+
+func newFuncValue() func() (*int, error) {
+	return func() (*int, error) { return new(int), nil }
+}
+
+// a call through a function value returned by another call gives every result a producer
+func callReturnedFuncValue() (*int, error) {
+	v, err := newFuncValue()()
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func useCallReturnedFuncValue() int {
+	v, err := callReturnedFuncValue()
+	if err != nil {
+		return 0
+	}
+	return *v
+}
+
+// the returned function value is unknown, so its first result needs the error guard
+func uncheckedReturnedFuncValue() {
+	v, _ := newFuncValue()()
+	_ = *v //want "lacking guarding"
+}
+
+func unguardedReturnedFuncValue() {
+	v, err := newFuncValue()()
+	_ = err
+	_ = *v //want "lacking guarding"
+}
+
+// a conversion to a function type yields one function value, not the signature's results
+func convertedFuncValue(f func() (*int, error)) {
+	g := (func() (*int, error))(f)
+	v, err := g()
+	if err != nil {
+		return
+	}
+	_ = *v
+}

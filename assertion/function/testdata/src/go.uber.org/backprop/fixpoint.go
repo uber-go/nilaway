@@ -26,7 +26,7 @@ func testSimple() { // expect_fixpoint: 2 1 1
 func testEmptyBody() { // expect_fixpoint: 2 1 0
 }
 
-func testPanic() { // expect_fixpoint: 1 1 0
+func testPanic() { // expect_fixpoint: 2 1 0
 	panic("some error")
 }
 
