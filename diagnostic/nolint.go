@@ -109,7 +109,8 @@ func nolintContainsNilAway(text string) bool {
 	// https://github.com/bazel-contrib/rules_go/blob/eb13b736d9568044427f23359329155e67071948/go/tools/builders/nolint.go#L21
 	// under Apache 2.0 license.
 	text = strings.TrimLeft(text, "/ ")
-	if !strings.HasPrefix(text, "nolint") {
+	rest, ok := strings.CutPrefix(text, "nolint")
+	if !ok || (rest != "" && rest[0] != ':' && rest[0] != ' ' && rest[0] != '\t') {
 		return false
 	}
 
@@ -121,7 +122,8 @@ func nolintContainsNilAway(text string) bool {
 	if len(parts) == 1 {
 		return true
 	}
-	for linter := range strings.SplitSeq(strings.TrimSpace(parts[1]), ",") {
+	for linter := range strings.SplitSeq(parts[1], ",") {
+		linter = strings.TrimSpace(linter)
 		if strings.EqualFold(linter, "all") || strings.EqualFold(linter, "nilaway") {
 			return true
 		}
