@@ -15,8 +15,11 @@
 package main
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // valueFlags is the set of flags that take a value in the tests below. The real
@@ -126,4 +129,20 @@ func TestVersionFlagAfterDriverValueFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseFilePrefixesIgnoresEmptyEntries(t *testing.T) {
+	t.Parallel()
+
+	a, err := filepath.Abs("a.go")
+	require.NoError(t, err)
+	b, err := filepath.Abs("b.go")
+	require.NoError(t, err)
+
+	got, err := parseFilePrefixes("a.go, b.go,,")
+	require.NoError(t, err)
+	require.Equal(t, []string{a, b}, got)
+
+	_, err = parseFilePrefixes(",")
+	require.Error(t, err)
 }
