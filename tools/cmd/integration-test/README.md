@@ -25,15 +25,18 @@ analyzing an importing package; those expectations are excluded only for the `go
 
 ## How the tests work
 
-The integration-test tool:
+The integration-test tool runs the following steps.
 
 1. Collects the expected diagnostics from `// want` comments throughout
    `testdata/src/go.uber.org`.
-2. Copies that corpus and its stubs into a temporary, buildable Go module.
-3. Adds the driver configuration required to run the corpus with real Go build drivers.
-4. Runs each supported driver over the complete module.
+2. Uses the [project package](project/) to copy the corpus and its stubs into separate Go
+   modules in a shared temporary workspace.
+3. Prepares the driver configuration, builds NilAway once for standalone and `go vet`,
+   and builds a custom golangci-lint binary with the NilAway plugin.
+4. Runs each driver over the same copy of the corpus.
 5. Compares every reported diagnostic with the expectations, including multiple diagnostics on
    the same source line.
+6. Removes the temporary workspace, including the custom binary and isolated `go vet` cache.
 
 Because the temporary module is generated from the same corpus used by the unit tests, new
 default-configuration test cases automatically receive both unit-test and integration-test

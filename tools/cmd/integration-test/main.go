@@ -33,6 +33,7 @@ import (
 	"strings"
 	"text/scanner"
 
+	"go.uber.org/nilaway/tools/cmd/integration-test/project"
 	"go.uber.org/nilaway/tools/internal/pathutil"
 )
 
@@ -42,11 +43,22 @@ type Position struct {
 	Line     int
 }
 
+// PositionInProject converts a diagnostic position to a project-relative position.
+func PositionInProject(dir, filename string, line int) (Position, error) {
+	if !filepath.IsAbs(filename) {
+		filename = filepath.Join(dir, filename)
+	}
+	relative, err := filepath.Rel(dir, filename)
+	if err != nil {
+		return Position{}, fmt.Errorf("make diagnostic path %q relative to %q: %w", filename, dir, err)
+	}
+	return Position{Filename: filepath.ToSlash(relative), Line: line}, nil
+}
+
 // Driver is the analyzer driver interface that runs NilAway on the test project.
 type Driver interface {
-	// Run runs NilAway on the test project specified by dir and returns the diagnostics reported
-	// by NilAway (in a map from Position to the diagnostic message).
-	Run(dir string) (map[Position][]string, error)
+	// Run analyzes the prepared project and returns diagnostics by source position.
+	Run(p *project.Workspace) (map[Position][]string, error)
 }
 
 // CollectGroundTruths collects diagnostics specified by want comments in Go files under dir.
@@ -203,18 +215,13 @@ func Run() (err error) {
 		return fmt.Errorf("collect want strings: %w", err)
 	}
 
-	tempRoot, err := os.MkdirTemp("", "nilaway-integration-test")
-	if err != nil {
-		return fmt.Errorf("create temp directory: %w", err)
-	}
-	defer func() {
-		err = errors.Join(err, os.RemoveAll(tempRoot))
-	}()
-
-	dir, err := PrepareTestProject(wd, tempRoot)
+	p, err := project.Prepare(wd)
 	if err != nil {
 		return fmt.Errorf("prepare test project: %w", err)
 	}
+	defer func() {
+		err = errors.Join(err, p.Cleanup())
+	}()
 
 	drivers := []Driver{
 		&StandaloneDriver{},
@@ -224,7 +231,7 @@ func Run() (err error) {
 	for _, driver := range drivers {
 		name := reflect.TypeOf(driver).Elem().Name()
 		fmt.Printf("--- Running integration tests using %q driver...", name)
-		collected, err := driver.Run(dir)
+		collected, err := driver.Run(p)
 		if err != nil {
 			fmt.Println("FAILED")
 			return fmt.Errorf("%q driver: %w", name, err)
