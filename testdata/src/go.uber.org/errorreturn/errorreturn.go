@@ -161,7 +161,7 @@ func retsNonnilNilableWithErrZeroValueErrs() (*int, *int, error) {
 func derefRetsNonnilNilableWithErrFlowSensitive() {
 	nonnilPtr, _, err := retsNonnilNilableWithErrFlowSensitive()
 	if err == nil {
-		print(*nonnilPtr) //want "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "literal `nil` returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0"
+		print(*nonnilPtr) //want "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0 when the error return in position 2 is not guaranteed to be non-nil through all paths" "literal `nil` returned from `retsNonnilNilableWithErrFlowSensitive.*` in position 0\n"
 	}
 }
 
