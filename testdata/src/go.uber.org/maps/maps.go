@@ -1500,5 +1500,15 @@ func testIndexExprAsKey(i int) {
 		// no check at all
 		m := make(map[string]map[string]int)
 		m[keys[0]]["value"] = 1 //want "lacking guarding"
+
+	case 4:
+		// append mutates the backing array shared by dst and src, so the key
+		// expression evaluates differently on each access
+		backing := []string{"a", "b", "c", "d"}
+		dst, src := backing[:1], backing[:3]
+		m := map[string]*int{"b": new(int)}
+		if m[append(dst, src...)[2]] != nil {
+			print(*m[append(dst, src...)[2]]) //want "lacking guarding"
+		}
 	}
 }
