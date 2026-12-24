@@ -39,11 +39,12 @@ func (p *Workspace) prepareBazel(repoRoot string) error {
 		return fmt.Errorf("copy Bazel configuration: %w", err)
 	}
 
-	// Bazelisk may require a newer Go toolchain. Running the binary directly
-	// keeps go_sdk.host() on the same Go version used to collect expectations.
+	// CI sets GOTOOLCHAIN=local, but Bazelisk may require a newer Go version.
+	// Allow switching only during installation so go_sdk.host() still uses
+	// the same Go version that collected the test expectations.
 	install := exec.Command("go", "install", "github.com/bazelbuild/bazelisk@latest")
 	install.Dir = p.Root
-	install.Env = append(install.Environ(), "GOBIN="+p.Root)
+	install.Env = append(install.Environ(), "GOBIN="+p.Root, "GOTOOLCHAIN=auto")
 	if out, err := install.CombinedOutput(); err != nil {
 		return fmt.Errorf("install Bazelisk: %w\n%s", err, out)
 	}
