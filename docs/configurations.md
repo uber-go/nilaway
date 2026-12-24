@@ -172,3 +172,32 @@ In your nogo's `config.json` file (see [nogo's documentation on configurations](
   }
 }
 ```
+
+#### `driver-allows-skipping-test-package-analysis`
+
+> Default `false`
+
+This flag is for build integrations. Set it under `nilaway_config.analyzer_flags`, and only for
+builds that analyze the same production code separately and do not need NilAway facts from the
+test packages they skip. Do not enable it just because the build uses Bazel: a test target that
+embeds a library may be the only action analyzing that library's code.
+
+With both this flag and `exclude-test-files` enabled, NilAway skips any package passed to it with
+a `*_test.go` source file. This includes external test packages and library code compiled into
+an internal test package. A separate package without test files is unaffected, and setting
+`exclude-test-files` alone still only filters diagnostics. Skipped packages emit no diagnostics
+or new NilAway facts, though the driver can still load, type-check, and run shared prerequisites
+for them. The standalone checker does not expose this flag.
+
+For a build where those guarantees hold, use:
+
+```json
+{
+  "nilaway_config": {
+    "analyzer_flags": {
+      "exclude-test-files": "true",
+      "driver-allows-skipping-test-package-analysis": "true"
+    }
+  }
+}
+```

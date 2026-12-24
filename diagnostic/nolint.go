@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.uber.org/nilaway/config"
 	"go.uber.org/nilaway/util/analysishelper"
 	"go.uber.org/nilaway/util/tokenhelper"
 	"golang.org/x/tools/go/analysis"
@@ -35,7 +36,7 @@ var NoLintAnalyzer = &analysis.Analyzer{
 	Doc:        "Read NilAway's nolint comments and export them as facts for NilAway's diagnostic engine.",
 	Run:        analysishelper.WrapRun(run),
 	FactTypes:  []analysis.Fact{new(NoLint)},
-	Requires:   []*analysis.Analyzer{},
+	Requires:   []*analysis.Analyzer{config.Analyzer},
 	ResultType: reflect.TypeOf((*analysishelper.Result[[]Range])(nil)),
 }
 
@@ -58,6 +59,12 @@ type Range struct {
 }
 
 func run(p *analysis.Pass) ([]Range, error) {
+	conf := p.ResultOf[config.Analyzer].(*config.Config)
+	// Ordinarily excluded packages still contribute suppressions for downstream diagnostics.
+	if conf.IsSkippedTestPackage(p.Pkg) {
+		return nil, nil
+	}
+
 	pass := analysishelper.NewEnhancedPass(p)
 	var ranges []Range
 	for _, f := range pass.Files {

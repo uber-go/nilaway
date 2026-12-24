@@ -15,6 +15,10 @@
 package config
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,4 +60,53 @@ func TestRunKeepsDefaultIncludeWhenFlagHasNoEntries(t *testing.T) { //nolint:par
 	conf, ok := res.(*Config)
 	require.True(t, ok)
 	require.Equal(t, []string{""}, conf.includePkgs)
+}
+
+func TestTestPackageScope(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name         string
+		filename     string
+		lineFilename string
+		enableSkip   bool
+		wantSkip     bool
+	}{
+		{name: "default", filename: "p_test.go"},
+		{name: "testFileRemappedToLibrary", filename: "p_test.go", lineFilename: "p.go", enableSkip: true, wantSkip: true},
+		{name: "libraryFileRemappedToTest", filename: "p.go", lineFilename: "p_test.go", enableSkip: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			analyzer := &analysis.Analyzer{Flags: newFlagSet()}
+			if tt.enableSkip {
+				require.NoError(t, analyzer.Flags.Set(ExcludeTestFilesFlag, "true"))
+				require.NoError(t, analyzer.Flags.Set(DriverAllowsSkippingTestPackageAnalysisFlag, "true"))
+			}
+
+			src := "package p"
+			if tt.lineFilename != "" {
+				src = "//line " + tt.lineFilename + ":1\n" + src
+			}
+
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, tt.filename, src, 0)
+			require.NoError(t, err)
+
+			pkg := types.NewPackage("p", "p")
+			res, err := run(&analysis.Pass{
+				Analyzer: analyzer,
+				Fset:     fset,
+				Files:    []*ast.File{file},
+				Pkg:      pkg,
+			})
+			require.NoError(t, err)
+
+			conf := res.(*Config)
+			require.Equal(t, tt.wantSkip, conf.IsSkippedTestPackage(pkg))
+			require.Equal(t, !tt.wantSkip, conf.IsPkgInScope(pkg))
+			require.True(t, conf.IsPkgInScope(types.NewPackage(pkg.Path(), pkg.Name())))
+		})
+	}
 }
