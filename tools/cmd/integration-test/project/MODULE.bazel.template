@@ -5,7 +5,7 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 
 # Match the Go build constraints used to collect the corpus's want comments.
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.host()
+go_sdk.download(version = "{{.GoVersion}}")
 go_sdk.nogo(
     nogo = "//:nilaway_nogo",
     includes = ["//go.uber.org:__subpackages__", "//stubs:__subpackages__"],
