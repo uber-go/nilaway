@@ -17,6 +17,7 @@ package functioncontracts
 import (
 	"go/token"
 	"go/types"
+	"hash/maphash"
 
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/ssa"
@@ -60,6 +61,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 	var queue []*ssa.BasicBlock
 	queue = append(queue, fn.Blocks[0])
 	seen := make([]bool, len(fn.Blocks)) // seen[i] means we have visited block i at least once.
+	var nilnessTableIndexByBasicBlock []nilnessTableIndex
 
 	// Visit every block in the queue.
 	for len(queue) > 0 {
@@ -89,6 +91,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 				nilnessTableSetOfPred, _ = add(nilnessTableSetOfPred, nilnessTable{})
 			}
 			nilnessTableSetUnderThisPred := newNilnessTableSet()
+			var index nilnessTableIndex
 			for _, table := range nilnessTableSetOfPred {
 				// Copy all the existing values.
 				nTable := table.copy()
@@ -99,7 +102,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 					continue
 				}
 				nTable.addAll(lTable)
-				nilnessTableSetUnderThisPred, _ = add(nilnessTableSetUnderThisPred, nTable)
+				nilnessTableSetUnderThisPred, _ = index.add(nilnessTableSetUnderThisPred, nTable)
 			}
 			nilnessTablesUnderPred[pred] = nilnessTableSetUnderThisPred
 		}
@@ -144,7 +147,17 @@ func inferContracts(fn *ssa.Function) Contracts {
 				}
 				// Only save the table if it is not empty.
 				var added bool
-				nilnessTableSetByBB[b], added = add(nilnessTableSetByBB[b], table)
+				set := nilnessTableSetByBB[b]
+				if len(set) < _indexThreshold {
+					nilnessTableSetByBB[b], added = add(set, table)
+				} else {
+					if nilnessTableIndexByBasicBlock == nil {
+						nilnessTableIndexByBasicBlock = make([]nilnessTableIndex, len(fn.Blocks))
+					}
+
+					nilnessTableSetByBB[b], added = nilnessTableIndexByBasicBlock[b.Index].add(set, table)
+				}
+
 				// A later duplicate must not hide an earlier new table.
 				isUpdated = isUpdated || added
 			}
@@ -554,7 +567,7 @@ func (t nilnessTable) expandNilness(val ssa.Value, nn nilness) {
 
 // copy returns a copy of the nilnessTableSet.
 func (t nilnessTable) copy() nilnessTable {
-	cpt := make(nilnessTable)
+	cpt := make(nilnessTable, len(t))
 	for k, v := range t {
 		cpt[k] = v
 	}
@@ -586,13 +599,102 @@ func (t nilnessTable) addAll(other nilnessTable) {
 type nilnessTableSet []nilnessTable
 
 func add(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
-	// TODO: an efficient check for whether t is already in s.
 	for _, v := range s {
 		if v.equals(t) {
 			return s, false
 		}
 	}
 	return append(s, t), true
+}
+
+// Small sets are cheaper to scan than to hash.
+const _indexThreshold = 8
+
+var _nilnessTableSeed = maphash.MakeSeed()
+
+// nilnessTableIndex indexes a single set in insertion order. Its tables must not be
+// modified while the index is in use.
+type nilnessTableIndex struct {
+	first      map[uint64]int
+	collisions map[uint64][]int
+	linear     bool
+}
+
+func (t nilnessTable) fingerprint() (uint64, bool) {
+	var h uint64
+	for k, v := range t {
+		// equals treats a missing key as unknown, so tables with explicit unknowns
+		// cannot be compared using a hash of their entries.
+		if v == unknown {
+			return 0, false
+		}
+
+		h += maphash.Comparable(_nilnessTableSeed, struct {
+			value   ssa.Value
+			nilness nilness
+		}{k, v})
+	}
+	return h, true
+}
+
+func (idx *nilnessTableIndex) add(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
+	if idx.linear || len(s) < _indexThreshold {
+		return add(s, t)
+	}
+
+	fp, ok := t.fingerprint()
+	if !ok {
+		return idx.fallback(s, t)
+	}
+
+	if idx.first == nil {
+		idx.first = make(map[uint64]int, len(s))
+		for i, table := range s {
+			key, ok := table.fingerprint()
+			if !ok {
+				return idx.fallback(s, t)
+			}
+
+			if _, ok := idx.first[key]; ok {
+				idx.addCollision(key, i)
+			} else {
+				idx.first[key] = i
+			}
+		}
+	}
+
+	if first, ok := idx.first[fp]; ok {
+		if s[first].equals(t) {
+			return s, false
+		}
+
+		for _, i := range idx.collisions[fp] {
+			if s[i].equals(t) {
+				return s, false
+			}
+		}
+
+		idx.addCollision(fp, len(s))
+	} else {
+		idx.first[fp] = len(s)
+	}
+
+	return append(s, t), true
+}
+
+func (idx *nilnessTableIndex) fallback(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
+	idx.first = nil
+	idx.collisions = nil
+	idx.linear = true
+	return add(s, t)
+}
+
+func (idx *nilnessTableIndex) addCollision(key uint64, pos int) {
+	if idx.collisions == nil {
+		idx.collisions = make(map[uint64][]int)
+	}
+
+	idx.collisions[key] = append(idx.collisions[key], pos)
 }
 
 func newNilnessTableSet() nilnessTableSet {
