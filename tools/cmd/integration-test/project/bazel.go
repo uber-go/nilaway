@@ -55,6 +55,10 @@ func (p *Workspace) prepareBazel(repoRoot string) error {
 }
 
 func (p *Workspace) copyNilAwaySources(repoRoot string) error {
+	workspace, err := os.Stat(p.Root)
+	if err != nil {
+		return err
+	}
 	src := os.DirFS(repoRoot)
 	excludedRoots := []string{"bin", "build", "reports", "tools"}
 	return fs.WalkDir(src, ".", func(path string, entry fs.DirEntry, err error) error {
@@ -71,6 +75,14 @@ func (p *Workspace) copyNilAwaySources(repoRoot string) error {
 
 		dst := filepath.Join(p.Root, "nilaway", path)
 		if entry.IsDir() {
+			// Skip the workspace to avoid recursively copying it into itself.
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if os.SameFile(info, workspace) {
+				return fs.SkipDir
+			}
 			return os.Mkdir(dst, 0755)
 		}
 		if !entry.Type().IsRegular() {
