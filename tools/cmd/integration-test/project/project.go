@@ -61,12 +61,15 @@ func Prepare(repoRoot string) (*Workspace, error) {
 	if err := p.prepareTools(repoRoot); err != nil {
 		return nil, errors.Join(err, p.Cleanup())
 	}
+	if err := p.prepareBazel(repoRoot); err != nil {
+		return nil, errors.Join(err, p.Cleanup())
+	}
 	return p, nil
 }
 
 // Cleanup removes the workspace and all temporary files produced by the drivers.
 func (p *Workspace) Cleanup() error {
-	return os.RemoveAll(p.Root)
+	return errors.Join(p.cleanBazel(), os.RemoveAll(p.Root))
 }
 
 func (p *Workspace) prepareModules(repoRoot string) error {

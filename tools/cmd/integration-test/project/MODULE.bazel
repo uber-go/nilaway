@@ -1,0 +1,16 @@
+module(name = "nilaway_integration")
+
+bazel_dep(name = "rules_go", version = "0.63.0")
+bazel_dep(name = "gazelle", version = "0.54.0")
+
+# Match the Go build constraints used to collect the corpus's want comments.
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.host()
+go_sdk.nogo(
+    nogo = "//:nilaway_nogo",
+    includes = ["//go.uber.org:__subpackages__", "//stubs:__subpackages__"],
+)
+
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_mod = "//nilaway:go.mod")
+# bazel mod tidy generates use_repo from the checkout's go.mod.

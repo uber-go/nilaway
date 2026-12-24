@@ -1,0 +1,4 @@
+# This BUILD file lets go_deps read the checkout's go.mod and go.sum before
+# Gazelle runs, so we don't maintain a separate dependency list for Bazel.
+# Override the root's empty prefix so Gazelle resolves NilAway imports locally.
+# gazelle:prefix go.uber.org/nilaway

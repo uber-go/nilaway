@@ -227,6 +227,7 @@ func Run() (err error) {
 		&StandaloneDriver{},
 		&GoVetDriver{},
 		&GolangCILintDriver{},
+		&BazelNogoDriver{},
 	}
 	for _, driver := range drivers {
 		name := reflect.TypeOf(driver).Elem().Name()
