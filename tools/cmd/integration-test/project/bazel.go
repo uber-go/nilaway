@@ -18,6 +18,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -40,8 +41,6 @@ func (p *Workspace) prepareBazel(repoRoot string) error {
 	}
 
 	// CI sets GOTOOLCHAIN=local, but Bazelisk may require a newer Go version.
-	// Allow switching only during installation so go_sdk.host() still uses
-	// the same Go version that collected the test expectations.
 	install := exec.Command("go", "install", "github.com/bazelbuild/bazelisk@latest")
 	install.Dir = p.Root
 	install.Env = append(install.Environ(), "GOBIN="+p.Root, "GOTOOLCHAIN=auto")
@@ -120,6 +119,11 @@ func (p *Workspace) RunBazel(command string, args ...string) error {
 	}
 	cmd := exec.Command(filepath.Join(p.Root, "bazelisk"), append(startup, args...)...)
 	cmd.Dir = p.Root
+	// Use the SDK that evaluated the corpus's build tags. The go command on
+	// PATH may have switched toolchains when building the integration test.
+	if root := build.Default.GOROOT; root != "" {
+		cmd.Env = append(cmd.Environ(), "GOROOT="+root)
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("bazel %s: %w\n%s", command, err, out)
 	}
