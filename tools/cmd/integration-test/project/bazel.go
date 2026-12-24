@@ -18,17 +18,20 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"go/build"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
 
-//go:embed .bazelversion BUILD.bazel MODULE.bazel nilaway/BUILD.bazel nogo.json
+//go:embed .bazelversion BUILD.bazel nilaway/BUILD.bazel nogo.json
 var bazelFiles embed.FS
+
+//go:embed MODULE.bazel.template
+var bazelModuleTemplate string
 
 func (p *Workspace) prepareBazel(repoRoot string) error {
 	// Bazel compiles NilAway into the nogo binary. Copy the sources so Gazelle
@@ -38,6 +41,10 @@ func (p *Workspace) prepareBazel(repoRoot string) error {
 	}
 	if err := os.CopyFS(p.Root, bazelFiles); err != nil {
 		return fmt.Errorf("copy Bazel configuration: %w", err)
+	}
+	values := map[string]string{"GoVersion": strings.TrimPrefix(runtime.Version(), "go")}
+	if err := writeTemplate(filepath.Join(p.Root, "MODULE.bazel"), bazelModuleTemplate, values); err != nil {
+		return err
 	}
 
 	// CI sets GOTOOLCHAIN=local, but Bazelisk may require a newer Go version.
@@ -119,11 +126,6 @@ func (p *Workspace) RunBazel(command string, args ...string) error {
 	}
 	cmd := exec.Command(filepath.Join(p.Root, "bazelisk"), append(startup, args...)...)
 	cmd.Dir = p.Root
-	// Use the SDK that evaluated the corpus's build tags. The go command on
-	// PATH may have switched toolchains when building the integration test.
-	if root := build.Default.GOROOT; root != "" {
-		cmd.Env = append(cmd.Environ(), "GOROOT="+root)
-	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("bazel %s: %w\n%s", command, err, out)
 	}
