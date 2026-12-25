@@ -108,6 +108,14 @@ func boundGuardThroughAssignment(n int) []int {
 	return nil
 }
 
+func boundGuardTypeParamLength[S ~[]int | ~string](other S) []int {
+	var z []int
+	if len(other) <= cap(z) {
+		return z[:len(other)]
+	}
+	return nil
+}
+
 func boundGuardWrongDirection(n int) []int {
 	var z []int
 	if n >= cap(z) {
@@ -190,6 +198,28 @@ func boundGuardChannelLength(ch chan int) []int {
 	if len(ch) <= cap(s) {
 		ch <- 1
 		return s[:len(ch)] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardTypeParamMapLength[M ~[]int | ~map[int]int](m M) []int {
+	var s []int
+	if len(m) <= cap(s) {
+		return s[:len(m)] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardGotoRedeclared(i int) []int {
+	var z []int
+L:
+	n := 5 * i
+	if n <= cap(z) {
+		if i == 0 {
+			i = 1
+			goto L
+		}
+		return z[:n] //want "sliced into"
 	}
 	return nil
 }
