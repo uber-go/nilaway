@@ -175,10 +175,7 @@ func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	if arg, ok := lenOrCapArg(r.Pass(), bound); ok {
 		// The length of a map or channel changes on writes, sends and receives that do not
 		// assign the variable, so only lengths that change with the variable itself qualify.
-		switch r.Pass().TypesInfo.TypeOf(arg).Underlying().(type) {
-		case *types.Slice, *types.Array, *types.Pointer:
-		case *types.Basic: // strings
-		default:
+		if !typeshelper.HasStableLength(r.Pass().TypesInfo.TypeOf(arg)) {
 			return false
 		}
 		bound = arg
@@ -214,6 +211,14 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 		body = fc.funcDecl.Body
 	}
 	info := fc.pass.TypesInfo
+
+	// A backward goto can run a declaration again between a check and a later use, so the value
+	// a variable had at the check may differ from the one at the use. Trust no variable then.
+	if containsGoto(body) {
+		empty := make(map[*types.Var]struct{})
+		fc.unchangedVarsCache = &empty
+		return empty
+	}
 
 	unchanged, unstable := classifyVars(body, info)
 	for _, fieldList := range fieldLists {
@@ -260,4 +265,17 @@ func deleteWrittenVar(vars map[*types.Var]struct{}, info *types.Info, expr ast.E
 			delete(vars, variable)
 		}
 	}
+}
+
+// containsGoto returns true if body contains a goto statement, including in nested function
+// literals.
+func containsGoto(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(node ast.Node) bool {
+		if branch, ok := node.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
