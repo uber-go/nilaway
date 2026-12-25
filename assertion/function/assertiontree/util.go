@@ -338,26 +338,6 @@ func AddNilCheck(pass *analysishelper.EnhancedPass, expr ast.Expr) (trueCheck, f
 	return noop, noop, true
 }
 
-// isBasedOnCall returns true if expr is a call, or selects from, indexes or slices a call, e.g.,
-// `append(t, s)[0]`. The path of such an expression may stand for a different value, e.g., `s[0]`.
-// Calls in index positions, as in `s[len(s)-1]`, do not count.
-func isBasedOnCall(expr ast.Expr) bool {
-	for {
-		switch e := ast.Unparen(expr).(type) {
-		case *ast.CallExpr:
-			return true
-		case *ast.IndexExpr:
-			expr = e.X
-		case *ast.SelectorExpr:
-			expr = e.X
-		case *ast.SliceExpr:
-			expr = e.X
-		default:
-			return false
-		}
-	}
-}
-
 func extractLenArgs(expr ast.Expr, allowNested bool) []ast.Expr {
 	var args []ast.Expr
 	ast.Inspect(expr, func(n ast.Node) bool {

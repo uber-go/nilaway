@@ -1725,11 +1725,94 @@ func newNilElement() [][]*int {
 	return [][]*int{nil}
 }
 
-// Test that writing to an index of an element is safe after appending to that element.
-func testWriteAfterAppendNilToElement(s [][]*int, i int) {
+// Test that writes are still reported if the index in the path of the slice may have changed since the
+// append.
+func testWriteAfterAppendNilWithChangedIndex(n int) {
+	s := [][]*int{nil, nil}
+	i := 0
+
+	switch 0 {
+	case 1:
+		s[i] = append(s[i], nil)
+		i = 1
+		s[i][0] = new(int) //want "sliced into"
+	case 2:
+		s[i] = append(s[i], nil)
+		i++
+		s[i][0] = new(int) //want "sliced into"
+	case 3:
+		for ; i < n; i++ {
+			if i == 0 {
+				s[i] = append(s[i], nil)
+			} else {
+				s[i][0] = new(int) //want "sliced into"
+			}
+		}
+	case 4:
+		index := struct{ i int }{}
+		s[index.i] = append(s[index.i], nil)
+		index.i = 1
+		s[index.i][0] = new(int) //want "sliced into"
+	case 5:
+		var keys []int
+		s[len(keys)] = append(s[len(keys)], nil)
+		keys = append(keys, n)
+		s[len(keys)][0] = new(int) //want "sliced into"
+	case 6:
+		m := map[string][]*int{}
+		key := "a"
+		m[key] = append(m[key], nil)
+		key = "b"
+		m[key][0] = new(int) //want "sliced into"
+	case 7:
+		// The slice is appended to before it is stored.
+		elem := append([]*int{}, nil)
+		s[i] = elem
+		i = 1
+		s[i][0] = new(int) //want "sliced into"
+	case 8:
+		// The slice is stored in another variable before the write.
+		s[i] = append(s[i], nil)
+		i = 1
+		elem := s[i]
+		elem[0] = new(int) //want "sliced into"
+	case 9:
+		// Constants of the same name are different indexes.
+		{
+			const row = 0
+			s[row] = append(s[row], nil)
+		}
+		{
+			const row = 1
+			s[row][0] = new(int) //want "sliced into"
+		}
+	}
+}
+
+// Test that writes in a loop are still reported if the slice is only appended to after them.
+func testWriteBeforeAppendNilInLoop(all []struct{ s []*int }) {
+	var local struct{ s []*int }
+	for range all {
+		local.s[0] = new(int) //want "sliced into"
+		local.s = append(local.s, nil)
+	}
+	for _, elem := range all {
+		elem.s[0] = new(int) //want "sliced into"
+		elem.s = append(elem.s, nil)
+	}
+}
+
+// Test that writing to an index of an element or a field is safe after appending to it.
+func testWriteAfterAppendNilToElement(s [][]*int, m map[string][]*int, t struct{ s []*int }) {
 	if len(s) == 0 {
 		return
 	}
-	s[i] = append(s[i], nil)
-	s[i][len(s[i])-1] = new(int)
+	s[0] = append(s[0], nil)
+	s[0][len(s[0])-1] = new(int)
+
+	m["a"] = append(m["a"], nil)
+	m["a"][len(m["a"])-1] = new(int)
+
+	t.s = append(t.s, nil)
+	t.s[len(t.s)-1] = new(int)
 }
