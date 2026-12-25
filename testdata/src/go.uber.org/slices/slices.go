@@ -1675,3 +1675,61 @@ func (s lenLocalVarSlice) first() int {
 	}
 	return s[0]
 }
+
+// Test that writes to a nil element are still reported if the append was to another slice, which the
+// result of a call may hide (e.g., `append(outer, inner)[0]` need not be `inner`).
+func testWriteToNilElementWithAppend() {
+	inner := [][]*int{nil}
+
+	switch 0 {
+	case 1:
+		var outer [][][]*int
+		append(outer, inner)[0] = append([][]*int{}, nil)
+		inner[0][0] = new(int) //want "sliced into"
+	case 2:
+		(append([][]*int{nil}, inner...))[:][0] = append([]*int{}, nil)
+		inner[0][0] = new(int) //want "sliced into"
+	case 3:
+		newNilElement()[0] = append([]*int{}, nil)
+		newNilElement()[0][0] = new(int) //want "sliced into"
+	case 4:
+		inner[0] = append(inner[0], nil)
+		append([][]*int{nil}, inner...)[0][0] = new(int) //want "sliced into"
+	case 5:
+		inner[0] = append(inner[0], nil)
+		inner = append([][]*int{nil}, inner...)
+		inner[0][0] = new(int) //want "sliced into"
+	case 6:
+		inner[0] = append(inner[0], nil)
+		first := append([][]*int{nil}, inner...)[0]
+		first[0] = new(int) //want "sliced into"
+	case 7:
+		// The slice is a different one in one branch only.
+		inner[0] = append(inner[0], nil)
+		maybeInner := inner
+		if aBool {
+			maybeInner = append([][]*int{nil}, inner...)
+		}
+		maybeInner[0][0] = new(int) //want "sliced into"
+	case 8:
+		elems := []any{0}
+		elems[0] = append([]*int{}, nil)
+		switch elem := append([]any{[]*int(nil)}, elems...)[0].(type) {
+		case []*int:
+			elem[0] = new(int) //want "sliced into"
+		}
+	}
+}
+
+func newNilElement() [][]*int {
+	return [][]*int{nil}
+}
+
+// Test that writing to an index of an element is safe after appending to that element.
+func testWriteAfterAppendNilToElement(s [][]*int, i int) {
+	if len(s) == 0 {
+		return
+	}
+	s[i] = append(s[i], nil)
+	s[i][len(s[i])-1] = new(int)
+}

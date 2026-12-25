@@ -676,15 +676,17 @@ func (r *RootAssertionNode) AddGuardMatch(expr ast.Expr, behavior GuardMatchBeha
 }
 
 // consumeIndexExpr adds a consumer for `expr` being indexed, where isWrite indicates whether the
-// indexed element is assigned to (`expr[i] = x`) instead of read.
+// indexed element is assigned to (`expr[i] = x`) instead of read. A write is only marked as one if
+// `expr` is not based on a call (see isBasedOnCall).
 func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 	t := r.Pass().TypesInfo.Types[expr].Type
 	switch {
 	case typeshelper.IsDeeplyType[*types.Slice](t):
 		r.AddConsumption(&annotation.ConsumeTrigger{
-			Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}, IsWrite: isWrite},
-			Expr:       expr,
-			Guards:     guard.NoGuards(),
+			Annotation:   &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
+			Expr:         expr,
+			Guards:       guard.NoGuards(),
+			IsSliceWrite: isWrite && !isBasedOnCall(expr),
 		})
 	case typeshelper.IsDeeplyType[*types.Pointer](t):
 		// The only pointer type that can be indexed is a pointer to an array, which implicitly
@@ -717,11 +719,22 @@ func (r *RootAssertionNode) removeSliceWrites(path TrackableExpr) {
 	}
 	var consumers []*annotation.ConsumeTrigger
 	for _, consumer := range node.ConsumeTriggers() {
-		if access, ok := consumer.Annotation.(*annotation.SliceAccess); !ok || !access.IsWrite {
+		if !consumer.IsSliceWrite {
 			consumers = append(consumers, consumer)
 		}
 	}
 	node.SetConsumeTriggers(consumers)
+}
+
+// unmarkSliceWrites makes the consumers for index writes in the given subtree normal ones, such that
+// removeSliceWrites keeps them. It is for subtrees that move to a path that may be a different slice.
+func unmarkSliceWrites(node AssertionNode) {
+	for _, consumer := range node.ConsumeTriggers() {
+		consumer.IsSliceWrite = false
+	}
+	for _, child := range node.Children() {
+		unmarkSliceWrites(child)
+	}
 }
 
 // AddComputation takes the knowledge that the expression expr has to be computed to generate any necessary assertions to
