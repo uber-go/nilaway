@@ -177,6 +177,16 @@ func AddNilCheck(pass *analysishelper.EnhancedPass, expr ast.Expr) (trueCheck, f
 		return noop, noop, true
 	}
 
+	// A bound such as `n <= cap(s)` adds knowledge on top of whatever the checkers below find, so
+	// it is merged into the result on every return path.
+	if boundTrue, boundFalse, ok := lengthBoundGuards(pass, binExpr); ok {
+		defer func() {
+			trueCheck = composeRootFuncs(trueCheck, boundTrue)
+			falseCheck = composeRootFuncs(falseCheck, boundFalse)
+			isNoop = false
+		}()
+	}
+
 	produceNegativeNilChecks := func(exprs ...ast.Expr) RootFunc {
 		return func(node *RootAssertionNode) {
 			for _, e := range exprs {
