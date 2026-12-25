@@ -175,3 +175,48 @@ func boundGuardNonzeroOffset(n int) []int {
 	}
 	return nil
 }
+
+func boundGuardMapLength(m map[int]int) []int {
+	var s []int
+	if len(m) <= cap(s) {
+		m[0] = 1
+		return s[:len(m)] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardChannelLength(ch chan int) []int {
+	var s []int
+	if len(ch) <= cap(s) {
+		ch <- 1
+		return s[:len(ch)] //want "sliced into"
+	}
+	return nil
+}
+
+const boundGuardZero = 0
+
+func boundGuardShadowedConst() []int {
+	var s []int
+	if boundGuardZero <= cap(s) {
+		const boundGuardZero = 1
+		return s[:boundGuardZero] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardIndexedOperand(n int) []int {
+	ss := make([][]int, 2)
+	ss[1] = nil
+	if n <= cap(ss[1]) {
+		return ss[1][:n] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardFieldOperand(h *lenLocalVarSliceHolder, n int) []int {
+	if n <= cap(h.s) {
+		return h.s[:n]
+	}
+	return nil
+}
