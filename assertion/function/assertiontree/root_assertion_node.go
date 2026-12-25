@@ -1067,7 +1067,9 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			// safe slicing contains b[:0] b[0:0] b[0:] b[:] b[:0:0] b[0:0:0] and length-bounded
 			// forms such as b[:len(b)], which are safe even when b is nil, so we do not create
 			// consumer triggers for those slicing. For all the other slicing, the slice must be
-			// nonnil, so we create a consumer trigger.
+			// nonnil, so we create a consumer trigger. A later check such as `n <= cap(b)` may
+			// still discharge it (see dischargeBoundedSliceAccesses).
+			r.functionContext.slicedOperands[expr.X] = expr
 			r.AddConsumption(&annotation.ConsumeTrigger{
 				Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
 				Expr:       expr.X,
