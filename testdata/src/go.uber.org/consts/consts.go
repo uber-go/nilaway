@@ -3,11 +3,22 @@ package consts
 
 import (
 	"math"
+	"unsafe"
 
 	"go.uber.org/consts/lib"
 )
 
 var dummy bool
+
+func unevaluatedOperands() {
+	var p *struct{ field int }
+	_ = unsafe.Sizeof(*p)
+	_ = unsafe.Alignof(p.field)
+	_ = unsafe.Offsetof(p.field)
+	_ = len([1]int{p.field})
+	_ = cap([1]int{p.field})
+	_ = len([]int{p.field}) //want "accessed field"
+}
 
 // tests for checking index expressions as constants both built-in and user defined (declared locally and in another package)
 func testConst(i int) string {

@@ -747,6 +747,12 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 
 		r.AddComputation(expr.X)
 	case *ast.CallExpr:
+		// Compile-time constants such as unsafe.Sizeof(*p) and len(*arrayPtr) do not actually
+		// evaluate their operands. It is a compile-time constant computed by the type checker. So,
+		// here we can skip if we encounter such constant.
+		if r.Pass().TypesInfo.Types[expr].Value != nil {
+			return
+		}
 		if recv, recvFunc, ok := r.contractRecvAtCall(expr); ok {
 			// This is a call to a method whose contract is about its receiver. Similar to the
 			// arguments of a function with contracts, the receiver is consumed at a new receiver
