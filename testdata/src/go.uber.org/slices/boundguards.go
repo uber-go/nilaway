@@ -116,6 +116,23 @@ func boundGuardTypeParamLength[S ~[]int | ~string](other S) []int {
 	return nil
 }
 
+func boundGuardGotoInFuncLit(n int) []int {
+	var z []int
+	retry := func(i int) int {
+	L:
+		if i < 3 {
+			i++
+			goto L
+		}
+		return i
+	}
+	if n <= cap(z) {
+		_ = retry(n)
+		return z[:n]
+	}
+	return nil
+}
+
 func boundGuardWrongDirection(n int) []int {
 	var z []int
 	if n >= cap(z) {
