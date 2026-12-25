@@ -93,9 +93,15 @@ func lenOrCapArg(pass *analysishelper.EnhancedPass, expr ast.Expr) (ast.Expr, bo
 // Backpropagation carries a consumer from the slicing up to this check, so `bound` must have the
 // same value at both points. It is therefore only accepted if it is built from constants and from
 // variables of this function that are written nowhere except at their declaration (see
-// isUnchangedBound).
+// isUnchangedBound). The sliced operand must be a variable or a field selection on one (see
+// isPlainOperand).
+//
+// The result of the slicing keeps its nonnil producer (see ParseExprAsProducer), as it does
+// under the existing heuristics that treat a slice compared with its length, as in `n <= len(s)`,
+// as nonnil. Under the bound, the result is nil only when the slice is nil and every index is
+// zero, i.e., when the result is empty.
 func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr) {
-	if !r.isUnchangedBound(bound) {
+	if !isPlainOperand(slice) || !r.isUnchangedBound(bound) {
 		return
 	}
 	path := parseExpr(r, slice)
@@ -128,13 +134,37 @@ func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr)
 // isBoundedSliceIndex returns true if `index` is zero whenever `slice` is nil, given a bound that
 // is known to be at most the length or capacity of that slice.
 func (r *RootAssertionNode) isBoundedSliceIndex(index, slice, bound ast.Expr) bool {
-	return r.isSafeSliceIndex(index, slice, true /* allowCap */) || r.eqStable(index, bound)
+	if r.isSafeSliceIndex(index, slice, true /* allowCap */) {
+		return true
+	}
+	// Constants are compared by value: eqStable compares them by name, and an inner constant may
+	// shadow the one the check used.
+	indexValue, indexIsConst := r.Pass().ConstInt(index)
+	boundValue, boundIsConst := r.Pass().ConstInt(bound)
+	if indexIsConst || boundIsConst {
+		return indexIsConst && boundIsConst && indexValue == boundValue
+	}
+	return r.eqStable(index, bound)
+}
+
+// isPlainOperand returns true if expr is a variable or a chain of field selections on one, such
+// as `s` or `x.f.g`. Index expressions such as `ss[i]` are excluded: the index may change between
+// the check and the slicing without any write to the slice itself.
+func isPlainOperand(expr ast.Expr) bool {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return isPlainOperand(expr.X)
+	default:
+		return false
+	}
 }
 
 // isUnchangedBound returns true if `bound` is a constant, a variable, or `len`/`cap` of a
-// variable, where every variable is declared in this function (a parameter, the receiver, or a
-// local) and is never written after its declaration, never has its address taken, and is never
-// assigned in a nested function literal or a range clause.
+// variable that is not a map or channel, where every variable is declared in this function (a
+// parameter, the receiver, or a local) and is never written after its declaration, never has its
+// address taken, and is never assigned in a nested function literal or a range clause.
 func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	if r.Pass().IsZero(bound) {
 		return true
@@ -143,6 +173,14 @@ func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 		return true
 	}
 	if arg, ok := lenOrCapArg(r.Pass(), bound); ok {
+		// The length of a map or channel changes on writes, sends and receives that do not
+		// assign the variable, so only lengths that change with the variable itself qualify.
+		switch r.Pass().TypesInfo.TypeOf(arg).Underlying().(type) {
+		case *types.Slice, *types.Array, *types.Pointer:
+		case *types.Basic: // strings
+		default:
+			return false
+		}
 		bound = arg
 	}
 	ident, ok := ast.Unparen(bound).(*ast.Ident)
