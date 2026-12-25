@@ -267,11 +267,15 @@ func deleteWrittenVar(vars map[*types.Var]struct{}, info *types.Info, expr ast.E
 	}
 }
 
-// containsGoto returns true if body contains a goto statement, including in nested function
-// literals.
+// containsGoto returns true if body contains a goto statement outside nested function literals.
+// A goto cannot leave its function, so a jump inside a literal cannot rerun a declaration of the
+// enclosing body; each literal is checked on its own when its body is analyzed.
 func containsGoto(body *ast.BlockStmt) bool {
 	found := false
 	ast.Inspect(body, func(node ast.Node) bool {
+		if _, isFuncLit := node.(*ast.FuncLit); isFuncLit {
+			return false
+		}
 		if branch, ok := node.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
 			found = true
 		}
