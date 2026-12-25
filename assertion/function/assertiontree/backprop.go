@@ -296,7 +296,7 @@ func backpropAcrossAssignment(rootNode *RootAssertionNode, lhs, rhs []ast.Expr) 
 			rootNode.AddComputation(rhsVal)
 		}
 		for _, lhsVal := range lhs {
-			rootNode.AddComputation(lhsVal)
+			rootNode.addAssignedComputation(lhsVal)
 		}
 	}()
 
@@ -701,6 +701,12 @@ buildShadowMask:
 			// Split cases A, B, C from above
 			lpath := parsedLHS[i]
 			if lpath != nil { // If lpath == nil we're in case A so we do nothing
+				if rootNode.appendsElement(rhsVal) {
+					// ParseExprAsProducer gives the result of `append(s, x)` the nilability of `x`, in
+					// order to find uses of a nil element. The slice itself is nonnil, so writing to an
+					// index of it is safe.
+					rootNode.removeSliceWrites(lpath)
+				}
 				rpath, rproducers := rootNode.ParseExprAsProducer(rhsVal, false)
 				if rpath != nil {
 					// Both lhsVal and rhsVal are trackable! we're in case C

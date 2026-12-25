@@ -448,12 +448,15 @@ func (m MapWrittenToRepr) String() string {
 // SliceAccess is when a slice value flows to a point where it is sliced, and thus must be non-nil
 type SliceAccess struct {
 	*ConsumeTriggerTautology
+
+	// IsWrite is true if the slice is indexed to assign to the element, e.g., `s[i] = x`.
+	IsWrite bool
 }
 
 // equals returns true if the passed ConsumingAnnotationTrigger is equal to this one
 func (s *SliceAccess) equals(other ConsumingAnnotationTrigger) bool {
 	if other, ok := other.(*SliceAccess); ok {
-		return s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
+		return s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology) && s.IsWrite == other.IsWrite
 	}
 	return false
 }

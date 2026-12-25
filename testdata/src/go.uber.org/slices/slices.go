@@ -1199,6 +1199,94 @@ func testAppendNilableForGlobalVar() {
 	print(*a[0]) //want "literal `nil` sliced into"
 }
 
+// Test that writing to an index of a slice is safe after an element has been appended to it, even if
+// that element is nil (see issue #356).
+func testWriteAfterAppendNil(s []*int) {
+	s = append(s, nil)
+	s[len(s)-1] = new(int)
+}
+
+// Test that nil elements that may be left in the slice are still reported.
+func testReadAfterAppendNilAndWrite(n int) {
+	s := []*int{new(int)}
+
+	switch 0 {
+	case 1:
+		// Another element is overwritten.
+		s = append(s, nil)
+		s[0] = new(int)
+		print(*s[len(s)-1]) //want "sliced into"
+	case 2:
+		// The nil element is overwritten in one branch only.
+		s = append(s, nil)
+		if aBool {
+			s[len(s)-1] = new(int)
+		}
+		print(*s[len(s)-1]) //want "sliced into"
+	case 3:
+		for i := 0; i < n; i++ {
+			s = append(s, nil)
+			s[0] = new(int)
+		}
+		print(*s[n]) //want "sliced into"
+	case 4:
+		// Another slice is overwritten.
+		t := []*int{new(int)}
+		s = append(s, nil)
+		t = append(t, nil)
+		t[len(t)-1] = new(int)
+		print(*s[len(s)-1]) //want "sliced into"
+	case 5:
+		// The nil element is read through an alias.
+		s = append(s, nil)
+		alias := s
+		s[0] = new(int)
+		print(*alias[len(alias)-1]) //want "sliced into"
+	case 6:
+		// The write itself reads the nil element.
+		m := make([]*int, 1)
+		s = append(s, nil)
+		m[*s[len(s)-1]] = new(int) //want "sliced into"
+	case 7:
+		// Writing to an element of an element reads the outer slice.
+		var inner []*int
+		outer := append([][]*int{}, inner)
+		outer[0][0] = new(int) //want "sliced into"
+	}
+}
+
+// Test that writes to slices that may be nil are still reported.
+func testWriteToNilSliceWithAppend() {
+	switch 0 {
+	case 1:
+		// The slice is only appended to after the write.
+		var s []*int
+		s[0] = new(int) //want "sliced into"
+		s = append(s, nil)
+	case 2:
+		// The slice is only appended to in one branch.
+		var s []*int
+		if aBool {
+			s = append(s, nil)
+		}
+		s[0] = new(int) //want "unassigned variable `s` sliced into"
+	case 3:
+		// Appending all elements of an empty slice to a nil slice gives a nil slice.
+		var s, empty []*int
+		s = append(s, empty...)
+		s[0] = new(int) //want "sliced into"
+	case 4:
+		// Only the builtin append is known to return a nonnil slice.
+		s := []*int{new(int)}
+		s = notAppend(s, new(int))
+		s[0] = new(int) //want "sliced into"
+	}
+}
+
+func notAppend([]*int, *int) []*int {
+	return nil
+}
+
 func testShadowAppend() {
 	// Shadow the builtin append function that returns the same slice without modifications.
 	var append = func(s []*int, x ...*int) []*int { return s }

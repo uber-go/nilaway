@@ -675,12 +675,14 @@ func (r *RootAssertionNode) AddGuardMatch(expr ast.Expr, behavior GuardMatchBeha
 	currNode.SetConsumeTriggers(consumers)
 }
 
-func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
+// consumeIndexExpr adds a consumer for `expr` being indexed, where isWrite indicates whether the
+// indexed element is assigned to (`expr[i] = x`) instead of read.
+func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 	t := r.Pass().TypesInfo.Types[expr].Type
 	switch {
 	case typeshelper.IsDeeplyType[*types.Slice](t):
 		r.AddConsumption(&annotation.ConsumeTrigger{
-			Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
+			Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}, IsWrite: isWrite},
 			Expr:       expr,
 			Guards:     guard.NoGuards(),
 		})
@@ -693,6 +695,33 @@ func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
 			Guards:     guard.NoGuards(),
 		})
 	}
+}
+
+// addAssignedComputation is AddComputation for an expression that is assigned to.
+func (r *RootAssertionNode) addAssignedComputation(expr ast.Expr) {
+	if index, ok := ast.Unparen(expr).(*ast.IndexExpr); ok {
+		r.consumeIndexExpr(index.X, true)
+		r.AddComputation(index.X)
+		r.AddComputation(index.Index)
+		return
+	}
+	r.AddComputation(expr)
+}
+
+// removeSliceWrites removes the consumers for writes to an index of the slice at the given path. It
+// must only be called where the slice is known to be nonnil.
+func (r *RootAssertionNode) removeSliceWrites(path TrackableExpr) {
+	node, _ := r.lookupPath(path)
+	if node == nil {
+		return
+	}
+	var consumers []*annotation.ConsumeTrigger
+	for _, consumer := range node.ConsumeTriggers() {
+		if access, ok := consumer.Annotation.(*annotation.SliceAccess); !ok || !access.IsWrite {
+			consumers = append(consumers, consumer)
+		}
+	}
+	node.SetConsumeTriggers(consumers)
 }
 
 // AddComputation takes the knowledge that the expression expr has to be computed to generate any necessary assertions to
@@ -977,7 +1006,7 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			r.AddComputation(elt)
 		}
 	case *ast.IndexExpr:
-		r.consumeIndexExpr(expr.X)
+		r.consumeIndexExpr(expr.X, false)
 		r.AddComputation(expr.X)
 		r.AddComputation(expr.Index)
 	case *ast.KeyValueExpr:
@@ -1506,6 +1535,17 @@ func (r *RootAssertionNode) builtInConversionFuncBasicType(call *ast.CallExpr) (
 		}
 	}
 	return
+}
+
+// appendsElement returns true if expr is a call of the builtin append with at least one element, e.g.,
+// `append(s, x)`, whose result is never nil. This is not known for `append(s, t...)`.
+func (r *RootAssertionNode) appendsElement(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 || call.Ellipsis.IsValid() {
+		return false
+	}
+	fun, ok := call.Fun.(*ast.Ident)
+	return ok && r.ObjectOf(fun) == typeshelper.BuiltinAppend
 }
 
 // checks if a constant - e.g. "true"
