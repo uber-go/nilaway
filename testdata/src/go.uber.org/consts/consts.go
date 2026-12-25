@@ -17,6 +17,8 @@ func unevaluatedOperands() {
 	_ = unsafe.Offsetof(p.field)
 	_ = len([1]int{p.field})
 	_ = cap([1]int{p.field})
+
+	// Building the slice evaluates p.field, which panics because p is nil.
 	_ = len([]int{p.field}) //want "accessed field"
 }
 
