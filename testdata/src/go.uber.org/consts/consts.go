@@ -12,9 +12,13 @@ var dummy bool
 
 func unevaluatedOperands() {
 	var p *struct{ field int }
+
+	// Go computes these from the struct layout without dereferencing p.
 	_ = unsafe.Sizeof(*p)
 	_ = unsafe.Alignof(p.field)
 	_ = unsafe.Offsetof(p.field)
+
+	// Here len and cap use the array's fixed length without evaluating p.field.
 	_ = len([1]int{p.field})
 	_ = cap([1]int{p.field})
 
