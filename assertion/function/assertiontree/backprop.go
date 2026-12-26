@@ -296,7 +296,7 @@ func backpropAcrossAssignment(rootNode *RootAssertionNode, lhs, rhs []ast.Expr) 
 			rootNode.AddComputation(rhsVal)
 		}
 		for _, lhsVal := range lhs {
-			rootNode.AddComputation(lhsVal)
+			rootNode.addAssignedComputation(lhsVal)
 		}
 	}()
 
@@ -582,6 +582,9 @@ func backpropAcrossTypeSwitch(rootNode *RootAssertionNode, lhs *ast.Ident, rhs a
 				}
 				rhsPath, rhsProducers := rootNode.ParseExprAsProducer(rhs, false)
 				if rhsPath != nil {
+					if !asthelper.IsFieldSelectorChain(rhs) {
+						unmarkSliceWrites(liftedChild)
+					}
 					// rhs is trackable, so move assertions as we would in the vanilla assignment case
 					rootNode.LandAtPath(rhsPath, liftedChild)
 					// assignment complete
@@ -701,6 +704,13 @@ buildShadowMask:
 			// Split cases A, B, C from above
 			lpath := parsedLHS[i]
 			if lpath != nil { // If lpath == nil we're in case A so we do nothing
+				if rootNode.appendsElement(rhsVal) {
+					// ParseExprAsProducer gives the result of `append(s, x)` the nilability of `x`, in
+					// order to find uses of a nil element. The slice itself is nonnil, so writing to an
+					// index of it is safe. Only writes to variables and fields are removed (see
+					// consumeIndexExpr), so this does nothing if lhsVal is, e.g., `s[i]`.
+					rootNode.removeSliceWrites(lpath, lhsVal.Pos())
+				}
 				rpath, rproducers := rootNode.ParseExprAsProducer(rhsVal, false)
 				if rpath != nil {
 					// Both lhsVal and rhsVal are trackable! we're in case C
@@ -721,6 +731,9 @@ buildShadowMask:
 					// TODO: below check for `lhsNode != nil` should not be needed when NilAway supports Ok form for
 					//  used-defined functions (tracked issue #77)
 					if ok && lhsNode != nil {
+						if !asthelper.IsFieldSelectorChain(rhsVal) {
+							unmarkSliceWrites(lhsNode)
+						}
 						// Add assignment entries to the consumers of lhsNode for informative printing of errors
 						for _, c := range lhsNode.ConsumeTriggers() {
 							err := addAssignmentToConsumer(lhsVal, rhsVal, rootNode.Pass(), c.Annotation)

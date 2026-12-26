@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/config"
@@ -675,14 +676,20 @@ func (r *RootAssertionNode) AddGuardMatch(expr ast.Expr, behavior GuardMatchBeha
 	currNode.SetConsumeTriggers(consumers)
 }
 
-func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
+// consumeIndexExpr adds a consumer for `expr` being indexed, where isWrite indicates whether the
+// indexed element is assigned to (`expr[i] = x`) instead of read. A write is only marked as one if
+// `expr` is a variable or a field, e.g., `s` or `t.s`. Other paths are too often another slice by the
+// time of the write: the element `s[i]` may be replaced, also for a literal `i`, and `append(t, s)[0]`
+// has the path of `s[0]`.
+func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 	t := r.Pass().TypesInfo.Types[expr].Type
 	switch {
 	case typeshelper.IsDeeplyType[*types.Slice](t):
 		r.AddConsumption(&annotation.ConsumeTrigger{
-			Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
-			Expr:       expr,
-			Guards:     guard.NoGuards(),
+			Annotation:   &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
+			Expr:         expr,
+			Guards:       guard.NoGuards(),
+			IsSliceWrite: isWrite && asthelper.IsFieldSelectorChain(expr),
 		})
 	case typeshelper.IsDeeplyType[*types.Pointer](t):
 		// The only pointer type that can be indexed is a pointer to an array, which implicitly
@@ -692,6 +699,41 @@ func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
 			Expr:       expr,
 			Guards:     guard.NoGuards(),
 		})
+	}
+}
+
+// addAssignedComputation is AddComputation for an expression that is assigned to.
+func (r *RootAssertionNode) addAssignedComputation(expr ast.Expr) {
+	if index, ok := ast.Unparen(expr).(*ast.IndexExpr); ok {
+		r.consumeIndexExpr(index.X, true)
+		r.AddComputation(index.X)
+		r.AddComputation(index.Index)
+		return
+	}
+	r.AddComputation(expr)
+}
+
+// removeSliceWrites removes the consumers for writes to an index of the slice at the given path. It
+// must only be called where the slice is known to be nonnil. Writes before pos are kept: they are only
+// reached in the next iteration of a loop, so the first iteration may still write to a nil slice.
+func (r *RootAssertionNode) removeSliceWrites(path TrackableExpr, pos token.Pos) {
+	node, _ := r.lookupPath(path)
+	if node == nil {
+		return
+	}
+	node.SetConsumeTriggers(slices.DeleteFunc(node.ConsumeTriggers(), func(c *annotation.ConsumeTrigger) bool {
+		return c.IsSliceWrite && c.Expr.Pos() >= pos
+	}))
+}
+
+// unmarkSliceWrites makes the consumers for index writes in the given subtree normal ones, such that
+// removeSliceWrites keeps them. It is for subtrees that move to a path that may be a different slice.
+func unmarkSliceWrites(node AssertionNode) {
+	for _, consumer := range node.ConsumeTriggers() {
+		consumer.IsSliceWrite = false
+	}
+	for _, child := range node.Children() {
+		unmarkSliceWrites(child)
 	}
 }
 
@@ -977,7 +1019,7 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			r.AddComputation(elt)
 		}
 	case *ast.IndexExpr:
-		r.consumeIndexExpr(expr.X)
+		r.consumeIndexExpr(expr.X, false)
 		r.AddComputation(expr.X)
 		r.AddComputation(expr.Index)
 	case *ast.KeyValueExpr:
@@ -1506,6 +1548,17 @@ func (r *RootAssertionNode) builtInConversionFuncBasicType(call *ast.CallExpr) (
 		}
 	}
 	return
+}
+
+// appendsElement returns true if expr is a call of the builtin append with at least one element, e.g.,
+// `append(s, x)`, whose result is never nil. This is not known for `append(s, t...)`.
+func (r *RootAssertionNode) appendsElement(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 || call.Ellipsis.IsValid() {
+		return false
+	}
+	fun, ok := call.Fun.(*ast.Ident)
+	return ok && r.ObjectOf(fun) == typeshelper.BuiltinAppend
 }
 
 // checks if a constant - e.g. "true"
