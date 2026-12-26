@@ -101,7 +101,7 @@ func lenOrCapArg(pass *analysishelper.EnhancedPass, expr ast.Expr) (ast.Expr, bo
 // as nonnil. Under the bound, the result is nil only when the slice is nil and every index is
 // zero, i.e., when the result is empty.
 func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr) {
-	if !isPlainOperand(slice) || !r.isUnchangedBound(bound) {
+	if len(r.functionContext.slicedOperands) == 0 || !isPlainOperand(slice) {
 		return
 	}
 	path := parseExpr(r, slice)
@@ -109,7 +109,7 @@ func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr)
 		return
 	}
 	node, _ := r.lookupPath(path)
-	if node == nil {
+	if node == nil || !r.isUnchangedBound(bound) {
 		return
 	}
 
@@ -163,8 +163,9 @@ func isPlainOperand(expr ast.Expr) bool {
 
 // isUnchangedBound returns true if `bound` is a constant, a variable, or `len`/`cap` of a
 // variable that is not a map or channel, where every variable is declared in this function (a
-// parameter, the receiver, or a local) and is never written after its declaration, never has its
-// address taken, and is never assigned in a nested function literal or a range clause.
+// parameter, the receiver, or a local outside any loop body) and is never written after its
+// declaration, never has its address taken, and is never assigned in a nested function literal or
+// a range clause.
 func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	if r.Pass().IsZero(bound) {
 		return true
@@ -192,11 +193,16 @@ func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	return unchanged
 }
 
+// unchangedVarsCache stores the result of unchangedVars; vars is nil until it is computed.
+type unchangedVarsCache struct {
+	vars map[*types.Var]struct{}
+}
+
 // unchangedVars returns the variables declared in this function that are written only at their
-// declaration. It is computed on first use.
+// declaration, and whose declaration does not run again in a loop. It is computed on first use.
 func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
-	if fc.unchangedVarsCache != nil {
-		return *fc.unchangedVarsCache
+	if fc.unchangedVarsCache.vars != nil {
+		return fc.unchangedVarsCache.vars
 	}
 
 	var (
@@ -215,9 +221,8 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 	// A backward goto can run a declaration again between a check and a later use, so the value
 	// a variable had at the check may differ from the one at the use. Trust no variable then.
 	if containsGoto(body) {
-		empty := make(map[*types.Var]struct{})
-		fc.unchangedVarsCache = &empty
-		return empty
+		fc.unchangedVarsCache.vars = make(map[*types.Var]struct{})
+		return fc.unchangedVarsCache.vars
 	}
 
 	unchanged, unstable := classifyVars(body, info)
@@ -237,6 +242,9 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 		delete(unchanged, variable)
 	}
 
+	// The next iteration of a loop runs the declarations in its body again, with the same effect.
+	deleteLoopLocalVars(unchanged, body, info)
+
 	// classifyVars only reports writes that backpropagation cannot see; drop every variable that
 	// is written anywhere after its declaration as well.
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -253,8 +261,39 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 		return true
 	})
 
-	fc.unchangedVarsCache = &unchanged
+	fc.unchangedVarsCache.vars = unchanged
 	return unchanged
+}
+
+// deleteLoopLocalVars removes from vars every variable declared inside the body of a for or range
+// loop. Nested function literals are skipped: their variables are not visible to the enclosing
+// body, and each literal is checked on its own when its body is analyzed.
+func deleteLoopLocalVars(vars map[*types.Var]struct{}, body *ast.BlockStmt, info *types.Info) {
+	var walk func(subtree ast.Node, insideLoop bool)
+	walk = func(subtree ast.Node, insideLoop bool) {
+		ast.Inspect(subtree, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ForStmt:
+				if !insideLoop {
+					walk(node.Body, true)
+					return false
+				}
+			case *ast.RangeStmt:
+				if !insideLoop {
+					walk(node.Body, true)
+					return false
+				}
+			case *ast.Ident:
+				if variable, ok := info.Defs[node].(*types.Var); ok && insideLoop {
+					delete(vars, variable)
+				}
+			}
+			return true
+		})
+	}
+	walk(body, false)
 }
 
 // deleteWrittenVar removes from vars the variable that expr writes, if expr is an identifier that

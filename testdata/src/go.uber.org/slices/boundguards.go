@@ -241,6 +241,62 @@ L:
 	return nil
 }
 
+func boundGuardForRedeclared() []int {
+	z := make([]int, 1)
+	for i := 0; i < 2; i++ {
+		n := i
+		if i == 1 {
+			return z[:n] //want "sliced into"
+		}
+		z = nil
+		if n > cap(z) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func boundGuardRangeRedeclared(xs []int) []int {
+	z := make([]int, 1)
+	for i := range xs {
+		var n = i
+		if i == 1 {
+			return z[:n] //want "sliced into"
+		}
+		z = nil
+		if n > cap(z) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func boundGuardParamInLoop(xs []int, n int) []int {
+	var z []int
+	for range xs {
+		if n <= cap(z) {
+			return z[:n]
+		}
+	}
+	return nil
+}
+
+func boundGuardLoopInFuncLit(n int) []int {
+	var z []int
+	m := n
+	f := func() {
+		for i := 0; i < 2; i++ {
+			k := i
+			_ = k
+		}
+	}
+	f()
+	if m <= cap(z) {
+		return z[:m]
+	}
+	return nil
+}
+
 const boundGuardZero = 0
 
 func boundGuardShadowedConst() []int {

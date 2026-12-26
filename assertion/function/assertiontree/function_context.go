@@ -96,8 +96,9 @@ type FunctionContext struct {
 	// indices (see dischargeBoundedSliceAccesses).
 	slicedOperands map[ast.Expr]*ast.SliceExpr
 
-	// unchangedVarsCache holds the result of unchangedVars once it has been computed.
-	unchangedVarsCache *map[*types.Var]struct{}
+	// unchangedVarsCache holds the result of unchangedVars once it has been computed. It is a
+	// pointer so that every copy of this context shares the result.
+	unchangedVarsCache *unchangedVarsCache
 }
 
 // FunctionConfig is meant to hold all the user set configuration for analyzing a function
@@ -144,6 +145,7 @@ func NewFunctionContext(
 		nonceGenerator:          nonceGenerator,
 		nilAssumptions:          newNilAssumptions(pass, decl, funcLit, nonceGenerator),
 		slicedOperands:          make(map[ast.Expr]*ast.SliceExpr),
+		unchangedVarsCache:      &unchangedVarsCache{},
 	}
 }
 
