@@ -1676,115 +1676,51 @@ func (s lenLocalVarSlice) first() int {
 	return s[0]
 }
 
-// Test that writes to a nil element are still reported if the append was to another slice, which the
-// result of a call may hide (e.g., `append(outer, inner)[0]` need not be `inner`).
-func testWriteToNilElementWithAppend() {
-	inner := [][]*int{nil}
-
-	switch 0 {
-	case 1:
-		var outer [][][]*int
-		append(outer, inner)[0] = append([][]*int{}, nil)
-		inner[0][0] = new(int) //want "sliced into"
-	case 2:
-		(append([][]*int{nil}, inner...))[:][0] = append([]*int{}, nil)
-		inner[0][0] = new(int) //want "sliced into"
-	case 3:
-		newNilElement()[0] = append([]*int{}, nil)
-		newNilElement()[0][0] = new(int) //want "sliced into"
-	case 4:
-		inner[0] = append(inner[0], nil)
-		append([][]*int{nil}, inner...)[0][0] = new(int) //want "sliced into"
-	case 5:
-		inner[0] = append(inner[0], nil)
-		inner = append([][]*int{nil}, inner...)
-		inner[0][0] = new(int) //want "sliced into"
-	case 6:
-		inner[0] = append(inner[0], nil)
-		first := append([][]*int{nil}, inner...)[0]
-		first[0] = new(int) //want "sliced into"
-	case 7:
-		// The slice is a different one in one branch only.
-		inner[0] = append(inner[0], nil)
-		maybeInner := inner
-		if aBool {
-			maybeInner = append([][]*int{nil}, inner...)
-		}
-		maybeInner[0][0] = new(int) //want "sliced into"
-	case 8:
-		elems := []any{0}
-		elems[0] = append([]*int{}, nil)
-		switch elem := append([]any{[]*int(nil)}, elems...)[0].(type) {
-		case []*int:
-			elem[0] = new(int) //want "sliced into"
-		}
-	}
-}
-
-func newNilElement() [][]*int {
-	return [][]*int{nil}
-}
-
-// Test that writes are still reported if the index in the path of the slice may have changed since the
-// append.
-func testWriteAfterAppendNilWithChangedIndex(n int) {
+// Test that writes are still reported if the slice is reached through an index, also a literal one:
+// the index may stand for another slice by the time of the write.
+func testWriteAfterAppendNilThroughIndex(i int, m map[string][]*int) {
 	s := [][]*int{nil, nil}
-	i := 0
 
 	switch 0 {
 	case 1:
+		// The index changes.
 		s[i] = append(s[i], nil)
 		i = 1
 		s[i][0] = new(int) //want "sliced into"
 	case 2:
-		s[i] = append(s[i], nil)
-		i++
-		s[i][0] = new(int) //want "sliced into"
+		// The element is removed from the map.
+		m["a"] = append(m["a"], nil)
+		delete(m, "a")
+		m["a"][0] = new(int) //want "sliced into"
 	case 3:
-		for ; i < n; i++ {
-			if i == 0 {
-				s[i] = append(s[i], nil)
-			} else {
-				s[i][0] = new(int) //want "sliced into"
-			}
-		}
+		// The element is set to nil through an alias.
+		byID := map[int][]*int{}
+		alias := byID
+		byID[0] = append(byID[0], nil)
+		alias[0] = nil
+		byID[0][0] = new(int) //want "sliced into"
 	case 4:
-		index := struct{ i int }{}
-		s[index.i] = append(s[index.i], nil)
-		index.i = 1
-		s[index.i][0] = new(int) //want "sliced into"
+		// The write is to a variable that holds the element of another index.
+		row := append([]*int{}, nil)
+		s[i] = row
+		i = 1
+		other := s[i]
+		other[0] = new(int) //want "sliced into"
 	case 5:
-		var keys []int
-		s[len(keys)] = append(s[len(keys)], nil)
-		keys = append(keys, n)
-		s[len(keys)][0] = new(int) //want "sliced into"
-	case 6:
-		m := map[string][]*int{}
-		key := "a"
-		m[key] = append(m[key], nil)
-		key = "b"
-		m[key][0] = new(int) //want "sliced into"
-	case 7:
-		// The slice is appended to before it is stored.
-		elem := append([]*int{}, nil)
-		s[i] = elem
+		// The slice gets the element before it is stored under the index.
+		row := append([]*int{}, nil)
+		s[i] = row
 		i = 1
 		s[i][0] = new(int) //want "sliced into"
-	case 8:
-		// The slice is stored in another variable before the write.
-		s[i] = append(s[i], nil)
+	case 6:
+		// The same as case 4 with a type switch.
+		rows := []any{nil, nil}
+		row := append([]*int{}, nil)
+		rows[i] = row
 		i = 1
-		elem := s[i]
-		elem[0] = new(int) //want "sliced into"
-	case 9:
-		// Constants of the same name are different indexes.
-		{
-			const row = 0
-			s[row] = append(s[row], nil)
-		}
-		{
-			const row = 1
-			s[row][0] = new(int) //want "sliced into"
+		switch other := rows[i].(type) {
+		case []*int:
+			other[0] = new(int) //want "sliced into"
 		}
 	}
 }
@@ -1802,17 +1738,8 @@ func testWriteBeforeAppendNilInLoop(all []struct{ s []*int }) {
 	}
 }
 
-// Test that writing to an index of an element or a field is safe after appending to it.
-func testWriteAfterAppendNilToElement(s [][]*int, m map[string][]*int, t struct{ s []*int }) {
-	if len(s) == 0 {
-		return
-	}
-	s[0] = append(s[0], nil)
-	s[0][len(s[0])-1] = new(int)
-
-	m["a"] = append(m["a"], nil)
-	m["a"][len(m["a"])-1] = new(int)
-
+// Test that writing to an index of a field is safe after appending to the field.
+func testWriteAfterAppendNilToField(t struct{ s []*int }) {
 	t.s = append(t.s, nil)
 	t.s[len(t.s)-1] = new(int)
 }

@@ -678,7 +678,9 @@ func (r *RootAssertionNode) AddGuardMatch(expr ast.Expr, behavior GuardMatchBeha
 
 // consumeIndexExpr adds a consumer for `expr` being indexed, where isWrite indicates whether the
 // indexed element is assigned to (`expr[i] = x`) instead of read. A write is only marked as one if
-// `expr` has a fixed path (see hasFixedPath).
+// `expr` is a variable or a field, e.g., `s` or `t.s`. Other paths are too often another slice by the
+// time of the write: the element `s[i]` may be replaced, also for a literal `i`, and `append(t, s)[0]`
+// has the path of `s[0]`.
 func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 	t := r.Pass().TypesInfo.Types[expr].Type
 	switch {
@@ -687,7 +689,7 @@ func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 			Annotation:   &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
 			Expr:         expr,
 			Guards:       guard.NoGuards(),
-			IsSliceWrite: isWrite && hasFixedPath(expr),
+			IsSliceWrite: isWrite && asthelper.IsFieldSelectorChain(expr),
 		})
 	case typeshelper.IsDeeplyType[*types.Pointer](t):
 		// The only pointer type that can be indexed is a pointer to an array, which implicitly
@@ -1557,23 +1559,6 @@ func (r *RootAssertionNode) appendsElement(expr ast.Expr) bool {
 	}
 	fun, ok := call.Fun.(*ast.Ident)
 	return ok && r.ObjectOf(fun) == typeshelper.BuiltinAppend
-}
-
-// hasFixedPath returns false if the path of expr may stand for another value than expr. This is the
-// case for an index that is not a literal, e.g., `s[i]`, since `i` may change (or be another constant of
-// the same name), and for calls, e.g., `append(t, s)[0]`, which has the path of `s[0]`.
-func hasFixedPath(expr ast.Expr) bool {
-	switch expr := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		return true
-	case *ast.SelectorExpr:
-		return hasFixedPath(expr.X)
-	case *ast.IndexExpr:
-		_, isLit := expr.Index.(*ast.BasicLit)
-		return isLit && hasFixedPath(expr.X)
-	default:
-		return false
-	}
 }
 
 // checks if a constant - e.g. "true"
