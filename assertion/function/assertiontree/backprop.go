@@ -582,7 +582,7 @@ func backpropAcrossTypeSwitch(rootNode *RootAssertionNode, lhs *ast.Ident, rhs a
 				}
 				rhsPath, rhsProducers := rootNode.ParseExprAsProducer(rhs, false)
 				if rhsPath != nil {
-					if !asthelper.IsFieldSelectorChain(rhs) {
+					if !asthelper.IsFieldSelectorChain(ast.Unparen(rhs)) {
 						unmarkSliceWrites(liftedChild)
 					}
 					// rhs is trackable, so move assertions as we would in the vanilla assignment case
@@ -731,7 +731,7 @@ buildShadowMask:
 					// TODO: below check for `lhsNode != nil` should not be needed when NilAway supports Ok form for
 					//  used-defined functions (tracked issue #77)
 					if ok && lhsNode != nil {
-						if !asthelper.IsFieldSelectorChain(rhsVal) {
+						if !asthelper.IsFieldSelectorChain(ast.Unparen(rhsVal)) {
 							unmarkSliceWrites(lhsNode)
 						}
 						// Add assignment entries to the consumers of lhsNode for informative printing of errors

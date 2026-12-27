@@ -689,7 +689,7 @@ func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 			Annotation:   &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
 			Expr:         expr,
 			Guards:       guard.NoGuards(),
-			IsSliceWrite: isWrite && asthelper.IsFieldSelectorChain(expr),
+			IsSliceWrite: isWrite && asthelper.IsFieldSelectorChain(ast.Unparen(expr)),
 		})
 	case typeshelper.IsDeeplyType[*types.Pointer](t):
 		// The only pointer type that can be indexed is a pointer to an array, which implicitly

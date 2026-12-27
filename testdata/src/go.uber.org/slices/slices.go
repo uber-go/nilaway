@@ -1206,6 +1206,14 @@ func testWriteAfterAppendNil(s []*int) {
 	s[len(s)-1] = new(int)
 }
 
+// Parentheses around a slice or the source of an assignment do not change which slice is written.
+func testWriteAfterAppendNilWithParens(s []*int) {
+	s = append(s, nil)
+	(s)[0] = new(int)
+	alias := (s)
+	alias[0] = new(int)
+}
+
 // Test that nil elements that may be left in the slice are still reported.
 func testReadAfterAppendNilAndWrite(n int) {
 	s := []*int{new(int)}
