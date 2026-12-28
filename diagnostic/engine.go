@@ -31,55 +31,26 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// fileInfo bundles the token.File object and auxiliary information about it, e.g., whether it is
-// a fake file (i.e., imported from archive), for uses in primitivizer.
-type fileInfo struct {
-	file   *token.File
-	isFake bool
-}
-
 // Engine is the main engine for generating diagnostics from conflicts.
 type Engine struct {
 	pass                *analysishelper.EnhancedPass
 	conflicts           []conflict
 	additionalConsumers []conflict
-	// files maps the file name (modulo the possible build-system prefix) to the token.File object
-	// for faster lookup when converting correct upstream position back to local token.Pos for
-	// reporting purposes.
-	files map[string]fileInfo
+	// Files in the driver's file set, keyed by the filenames stored in facts.
+	files map[string]*token.File
 }
 
 // NewEngine creates a new diagnostic engine.
 func NewEngine(pass *analysishelper.EnhancedPass) *Engine {
-	// Iterate all files within the Fset (which includes upstream and current-package files), and
-	// store the mapping between its file name (modulo the possible build-system prefix) and the
-	// token.File object. This is needed for converting correct upstream position back to local
-	// incorrect token.Pos for error reporting purposes. Also see
-	// [inference.primitivizer.toPosition] for more detailed explanations.
-	files := make(map[string]fileInfo)
+	files := make(map[string]*token.File)
 	pass.Fset.Iterate(func(file *token.File) bool {
-		// For files that are not in the execroot (e.g., stdlib files start with "$GOROOT", and
-		// upstream files that do not have the build-system prefix), it simply returns the original.
 		name := tokenhelper.RelToCwd(file.Name())
-
-		// The file will be fake (conceptually "\n" * 65535) if it is imported from archive. So we
-		// check if there are any gaps between the line starts to determine if the file is fake.
-		isFake := true
-		prev := -1
-		for _, pos := range file.Lines() {
-			if prev != -1 && pos-prev > 1 {
-				isFake = false
-				break
-			}
-			prev = pos
-		}
-		files[name] = fileInfo{
-			file:   file,
-			isFake: isFake,
+		// A shared file set may also contain synthetic files added by earlier diagnostics.
+		if files[name] == nil {
+			files[name] = file
 		}
 		return true
 	})
-
 	return &Engine{pass: pass, files: files}
 }
 
@@ -225,57 +196,23 @@ func (e *Engine) overconstraintConflict(nilReason, nonnilReason inference.Explai
 	return conflict{position: reportPosition, flow: flow}
 }
 
-// _fakeFileMaxLines is the maximum number of lines that the archive importer will add to a (fake)
-// file when it imports a package. See [the importer code] for more details. We use this to create
-// more fake files when necessary (see [primitivizer.sitePos]).
-// [the importer code]: https://cs.opensource.google/go/x/tools/+/master:internal/gcimporter/bimport.go;l=34;bpv=0;bpt=1
-const _fakeFileMaxLines = 64 * 1024
-
-// toPos converts the token.Position back to a token.Pos that is relative to local Fset for
-// reporting purposes _only_. Note that the input position could be obtained from facts or
-// inference, so the position might not exist in the local Fset. In such cases, we pad the local
-// Fset for correct reporting.
+// toPos converts a position from inference into a token.Pos for reporting.
 func (e *Engine) toPos(position token.Position) token.Pos {
-	info, ok := e.files[position.Filename]
-	if !ok {
-		// For incremental build systems like bazel, the pass.Fset contains only the files in
-		// current and _directly_ imported packages (see [gcexportdata] for more details). However,
-		// analyzer facts are imported transitively from all imported packages, and NilAway is able
-		// to operate across all those packages. As a result, if NilAway ever needs to report an
-		// error on a file from a transitively imported package, we need to create a fake file in
-		// the file set.
-		// [gcexportdata]: https://pkg.go.dev/golang.org/x/tools/go/gcexportdata
-		file := e.pass.Fset.AddFile(position.Filename, e.pass.Fset.Base(), _fakeFileMaxLines)
-		// Set up fake lines for the fake file.
-		fakeLines := make([]int, position.Line)
-		for i := range fakeLines {
-			fakeLines[i] = i
+	if file := e.files[position.Filename]; file != nil {
+		position.Filename = file.Name()
+		// Facts store unadjusted positions. Reuse the original file when its
+		// offset still describes the same location, preserving any //line directives.
+		if pos := file.Pos(position.Offset); file.PositionFor(pos, false) == position {
+			return pos
 		}
-		file.SetLines(fakeLines)
-		info = fileInfo{file: file, isFake: true}
-		e.files[position.Filename] = info
 	}
 
-	if info.isFake {
-		// If the file is fake (imported from archive), it may not contain fake lines for unexported
-		// objects (as an "optimization", see [importer code]). However, NilAway may report errors
-		// on unexported objects due to multi-package inference. In such cases, we pad the file with
-		// more fake lines.
-		// [importer code]: https://cs.opensource.google/go/x/tools/+/refs/tags/v0.12.0:internal/gcimporter/bimport.go;l=36-69;drc=ad74ff6345e3663a8f1a4ba5c6e85d54a6fd5615
-		if position.Line > info.file.LineCount() {
-			// We are adding offsets to fake lines here, and offset == fake line number - 1. So we
-			// can start from the current max line number to the desired line number - 1.
-			for i := info.file.LineCount(); i < position.Line; i++ {
-				info.file.AddLine(i)
-			}
-		}
-
-		// For fake files, we can only report accurate line number but not column number.
-		return info.file.LineStart(position.Line)
-	}
-
-	// For non-fake files, the position is accurate.
-	return info.file.Pos(position.Offset)
+	// Imported files can have incomplete line tables or be missing entirely
+	// for transitive dependencies. AddLineColumnInfo needs an offset inside
+	// the file, so one byte is enough to report the saved line and column.
+	file := e.pass.Fset.AddFile(position.Filename, -1, 1)
+	file.AddLineColumnInfo(0, position.Filename, position.Line, position.Column)
+	return file.Pos(0)
 }
 
 // involvesTestFile returns true if the conflict's report position or any node position in the

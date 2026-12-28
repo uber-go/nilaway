@@ -31,3 +31,11 @@ func useOneHop() {
 	// reads directly. This error is reported even by fact-pruning drivers.
 	print(*middle.NilableFunc()) //want "result 0 of `NilableFunc\\(\\)` dereferenced"
 }
+
+// Simulate generated code pointing past the 65,536 lines reserved for an
+// imported file. Padding the importer's line table used to panic under go vet.
+func testLargeLineDirective() {
+	var p *int
+//line ../upstream/upstream.go:70000:1
+	print(*p) //want "unassigned variable `p` dereferenced"
+}
