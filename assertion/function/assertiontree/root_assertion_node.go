@@ -183,6 +183,10 @@ func (r *RootAssertionNode) MinimalString() string {
 
 // AddNewTriggers adds the given new triggers to the existing set of triggers of this node
 func (r *RootAssertionNode) AddNewTriggers(newTrigger ...annotation.FullTrigger) {
+	// Placeholders for the result of a slicing are not consumers of their own.
+	newTrigger = slices.DeleteFunc(slices.Clone(newTrigger), func(trigger annotation.FullTrigger) bool {
+		return isSliceResult(trigger.Consumer)
+	})
 	r.triggers = annotation.MergeFullTriggers(r.triggers, newTrigger...)
 }
 
@@ -419,6 +423,7 @@ func (r *RootAssertionNode) AddConsumption(consumer *annotation.ConsumeTrigger) 
 					Consumer: consumer,
 				})
 			}
+			r.addSliceResultConsumers(consumer.Expr, []*annotation.ConsumeTrigger{consumer})
 			return
 		}
 		if len(producers) != 1 {

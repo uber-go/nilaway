@@ -319,7 +319,172 @@ func boundGuardIndexedOperand(n int) []int {
 
 func boundGuardFieldOperand(h *lenLocalVarSliceHolder, n int) []int {
 	if n <= cap(h.s) {
-		return h.s[:n]
+		return h.s[:n] //want "sliced into"
 	}
 	return nil
+}
+
+func boundGuardFieldMutated(h *lenLocalVarSliceHolder, n int) []int {
+	if n <= cap(h.s) {
+		h.clear()
+		return h.s[:n] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardReassignedInFuncLit(n int) []int {
+	var z []int
+	reset := func() { z = nil }
+	if n <= cap(z) {
+		reset()
+		return z[:n] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardReassignedOperand(n int) []int {
+	z := make([]int, 1)
+	if n <= cap(z) {
+		z = nil
+		return z[:n] //want "sliced into"
+	}
+	return nil
+}
+
+func boundGuardResultAssignedBack(n int) []int {
+	var z []int
+	if n <= cap(z) {
+		z = z[:n]
+	}
+	return z
+}
+
+// The result of slicing a nil slice is nil, so a use that needs a nonnil result must still be
+// reported even though the slicing itself is safe.
+
+func boundGuardResultLow(n int) int {
+	var s []int
+	if n <= cap(s) {
+		r := s[n:]
+		return r[0] //want "sliced into"
+	}
+	return 0
+}
+
+func boundGuardResultHigh(n int) int {
+	var s []int
+	if n == cap(s) {
+		r := s[:n]
+		return r[0] //want "sliced into"
+	}
+	return 0
+}
+
+func boundGuardResultDirect(n int) int {
+	var s []int
+	if n <= cap(s) {
+		return s[n:][0] //want "sliced into"
+	}
+	return 0
+}
+
+func boundGuardResultAssignedBackAndIndexed(n int) int {
+	var s []int
+	if n <= cap(s) {
+		s = s[:n]
+		return s[0] //want "sliced into"
+	}
+	return 0
+}
+
+func boundGuardResultNextIteration(n int) {
+	var s []int
+	r := make([]int, 1)
+	for i := 0; i < 2; i++ {
+		_ = r[0] //want "sliced into"
+		if n <= cap(s) {
+			r = s[n:]
+		}
+	}
+}
+
+func boundGuardResultSwapped(n int) int {
+	var s []int
+	other := make([]int, 1)
+	if n <= cap(s) {
+		s, other = other, s[:n]
+		return s[0] + other[0] //want "sliced into"
+	}
+	return 0
+}
+
+func boundGuardResultChecked(n int) int {
+	var s []int
+	if n <= cap(s) {
+		r := s[:n]
+		if len(r) > 0 {
+			return r[0]
+		}
+	}
+	return 0
+}
+
+func boundGuardResultNonnilSlice(n int) int {
+	s := make([]int, 1)
+	if n <= cap(s) {
+		r := s[:n]
+		return r[0]
+	}
+	return 0
+}
+
+func boundGuardResultSlicedInLoop(n int) []int {
+	var s []int
+	for i := 0; i < 2; i++ {
+		if n <= cap(s) {
+			s = s[n:]
+		}
+	}
+	return s
+}
+
+func boundGuardResultReturned(z []int, n int) []int {
+	if n <= cap(z) {
+		return z[:n]
+	}
+	return make([]int, n)
+}
+
+func boundGuardResultReturnedCaller() int {
+	var z []int
+	z = boundGuardResultReturned(z, 1)
+	return z[0]
+}
+
+func boundGuardResultReturnedWithError(z []int, n int) ([]int, error) {
+	if n <= cap(z) {
+		r := z[:n]
+		return r, nil
+	}
+	return make([]int, n), nil
+}
+
+func boundGuardResultReturnedWithErrorCaller() int {
+	z, err := boundGuardResultReturnedWithError(nil, 1)
+	if err != nil {
+		return 0
+	}
+	return z[0]
+}
+
+func boundGuardResultPassed(n int) int {
+	var s []int
+	if n <= cap(s) {
+		return boundGuardFirst(s[n:])
+	}
+	return 0
+}
+
+func boundGuardFirst(s []int) int {
+	return s[0] //want "sliced into"
 }

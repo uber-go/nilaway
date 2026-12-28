@@ -18,6 +18,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/util/analysishelper"
@@ -90,18 +91,18 @@ func lenOrCapArg(pass *analysishelper.EnhancedPass, expr ast.Expr) (ast.Expr, bo
 // equal to `bound`, given that `bound <= len(slice)` or `bound <= cap(slice)` holds here. Each such
 // index is zero when the slice is nil, so the slicing cannot panic on a nil slice.
 //
-// Backpropagation carries a consumer from the slicing up to this check, so `bound` must have the
-// same value at both points. It is therefore only accepted if it is built from constants and from
-// variables of this function that are written nowhere except at their declaration (see
-// isUnchangedBound). The sliced operand must be a variable or a field selection on one (see
-// isPlainOperand).
+// Backpropagation carries a consumer from the slicing up to this check, so `bound` and `slice` must
+// have the same value at both points. `bound` is therefore only accepted if it is built from
+// constants and from variables of this function that are written nowhere except at their
+// declaration (see isUnchangedBound), and `slice` only if it is a local variable that cannot be
+// written behind backpropagation's back (see isTrackedOperand).
 //
-// The result of the slicing keeps its nonnil producer (see ParseExprAsProducer), as it does
-// under the existing heuristics that treat a slice compared with its length, as in `n <= len(s)`,
-// as nonnil. Under the bound, the result is nil only when the slice is nil and every index is
-// zero, i.e., when the result is empty.
+// Slicing a nil slice yields nil, so the consumers of the slicing's result, which were recorded on
+// the slice by addSliceResultConsumers, take the place of each removed consumer: in
+// `if n <= cap(s) { r := s[n:]; _ = r[0] }` the slicing is safe, but the index still needs a nonnil
+// `s`.
 func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr) {
-	if len(r.functionContext.slicedOperands) == 0 || !isPlainOperand(slice) {
+	if len(r.functionContext.slicedOperands) == 0 || !r.isTrackedOperand(slice) {
 		return
 	}
 	path := parseExpr(r, slice)
@@ -115,20 +116,85 @@ func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr)
 
 	consumers := node.ConsumeTriggers()
 	kept := make([]*annotation.ConsumeTrigger, 0, len(consumers))
+	changed := false
 	for _, consumer := range consumers {
-		if _, isSliceAccess := consumer.Annotation.(*annotation.SliceAccess); isSliceAccess {
-			if sliceExpr, ok := r.functionContext.slicedOperands[consumer.Expr]; ok &&
-				r.isBoundedSliceIndex(sliceExpr.Low, sliceExpr.X, bound) &&
-				r.isBoundedSliceIndex(sliceExpr.High, sliceExpr.X, bound) &&
-				r.isBoundedSliceIndex(sliceExpr.Max, sliceExpr.X, bound) {
-				continue
-			}
+		access, isSliceAccess := consumer.Annotation.(*annotation.SliceAccess)
+		if !isSliceAccess {
+			kept = append(kept, consumer)
+			continue
 		}
-		kept = append(kept, consumer)
+		sliceExpr, ok := r.functionContext.slicedOperands[consumer.Expr]
+		if !ok || !r.isBoundedSliceIndex(sliceExpr.Low, sliceExpr.X, bound) ||
+			!r.isBoundedSliceIndex(sliceExpr.High, sliceExpr.X, bound) ||
+			!r.isBoundedSliceIndex(sliceExpr.Max, sliceExpr.X, bound) {
+			kept = append(kept, consumer)
+			continue
+		}
+		changed = true
+		if access.Result != nil {
+			// The guards are those collected on the way from the slicing up to this check.
+			kept = append(kept, &annotation.ConsumeTrigger{
+				Annotation:   access.Result.Annotation.Copy(),
+				Expr:         access.Result.Expr,
+				Guards:       consumer.Guards.Copy(),
+				GuardMatched: consumer.GuardMatched,
+			})
+		}
 	}
-	if len(kept) != len(consumers) {
-		node.SetConsumeTriggers(kept)
+	if changed {
+		// Merging removes duplicates, e.g., if the slice itself already has the same consumer.
+		node.SetConsumeTriggers(annotation.MergeConsumeTriggerSlices(kept, nil))
 	}
+}
+
+// addSliceResultConsumers records on the operand of the slice expression `expr` that its result
+// reaches `consumers`, in case a check discharges the "sliced into" consumer of that operand (see
+// dischargeBoundedSliceAccesses). It does nothing if expr is not a slice expression that has such a
+// consumer.
+//
+// Returned results are not recorded and stay nonnil. Functions such as `make(n int)` in math/big
+// return `z[:n]` if n <= cap(z) and a new slice otherwise, so the result is nil only if the caller
+// asked for zero elements, which cannot be told here. Recording them would report every caller that
+// indexes the result.
+func (r *RootAssertionNode) addSliceResultConsumers(expr ast.Expr, consumers []*annotation.ConsumeTrigger) {
+	sliceExpr, ok := ast.Unparen(expr).(*ast.SliceExpr)
+	if !ok || !typeshelper.IsDeeplyType[*types.Slice](r.Pass().TypesInfo.TypeOf(sliceExpr.X)) ||
+		r.isSafeSlicing(sliceExpr) {
+		return
+	}
+	for _, consumer := range consumers {
+		// The result may itself be sliced again. Only its direct consumers are recorded, since
+		// nesting them would never end for `s = s[n:]` in a loop.
+		if isSliceResult(consumer) {
+			continue
+		}
+		switch consumer.Annotation.(type) {
+		case *annotation.UseAsReturn, *annotation.UseAsNonErrorRetDependentOnErrorRetNilability,
+			*annotation.UseAsErrorRetWithNilabilityUnknown:
+			continue
+		}
+		r.AddConsumption(&annotation.ConsumeTrigger{
+			Annotation: &annotation.SliceAccess{
+				ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{},
+				Result:                  consumer,
+			},
+			Expr:         sliceExpr.X,
+			Guards:       consumer.Guards.Copy(),
+			GuardMatched: consumer.GuardMatched,
+		})
+	}
+}
+
+// isSliceExpr returns true if expr is a slice expression.
+func isSliceExpr(expr ast.Expr) bool {
+	_, ok := ast.Unparen(expr).(*ast.SliceExpr)
+	return ok
+}
+
+// isSliceResult returns true if consumer is a placeholder added by addSliceResultConsumers.
+func isSliceResult(consumer *annotation.ConsumeTrigger) bool {
+	access, ok := consumer.Annotation.(*annotation.SliceAccess)
+	return ok && access.Result != nil
 }
 
 // isBoundedSliceIndex returns true if `index` is zero whenever `slice` is nil, given a bound that
@@ -147,18 +213,22 @@ func (r *RootAssertionNode) isBoundedSliceIndex(index, slice, bound ast.Expr) bo
 	return r.eqStable(index, bound)
 }
 
-// isPlainOperand returns true if expr is a variable or a chain of field selections on one, such
-// as `s` or `x.f.g`. Index expressions such as `ss[i]` are excluded: the index may change between
-// the check and the slicing without any write to the slice itself.
-func isPlainOperand(expr ast.Expr) bool {
-	switch expr := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		return true
-	case *ast.SelectorExpr:
-		return isPlainOperand(expr.X)
-	default:
+// isTrackedOperand returns true if expr is a variable declared in this function whose every write is
+// visible to backpropagation. Unlike a bound, the variable may be reassigned, as in `s = s[:n]`:
+// backpropagation moves its consumers to the assigned value, so they never reach a check of the old
+// one. Fields and package-level variables are excluded because any call may write them, and index
+// expressions such as `ss[i]` because the index may change.
+func (r *RootAssertionNode) isTrackedOperand(expr ast.Expr) bool {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
 		return false
 	}
+	variable, ok := r.ObjectOf(ident).(*types.Var)
+	if !ok {
+		return false
+	}
+	_, tracked := r.functionContext.localVars().tracked[variable]
+	return tracked
 }
 
 // isUnchangedBound returns true if `bound` is a constant, a variable, or `len`/`cap` of a
@@ -189,20 +259,25 @@ func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	_, unchanged := r.functionContext.unchangedVars()[variable]
+	_, unchanged := r.functionContext.localVars().unchanged[variable]
 	return unchanged
 }
 
-// unchangedVarsCache stores the result of unchangedVars; vars is nil until it is computed.
-type unchangedVarsCache struct {
-	vars map[*types.Var]struct{}
+// localVars classifies the variables declared in a function by where they are written.
+type localVars struct {
+	// tracked holds the variables whose writes are all visible to backpropagation: their address
+	// is never taken, and they are never assigned in a nested function literal or a range clause.
+	tracked map[*types.Var]struct{}
+	// unchanged holds the tracked variables that are written only at their declaration, and whose
+	// declaration does not run again in a loop.
+	unchanged map[*types.Var]struct{}
 }
 
-// unchangedVars returns the variables declared in this function that are written only at their
-// declaration, and whose declaration does not run again in a loop. It is computed on first use.
-func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
-	if fc.unchangedVarsCache.vars != nil {
-		return fc.unchangedVarsCache.vars
+// localVars returns the classification of the variables declared in this function. It is computed
+// on first use.
+func (fc *FunctionContext) localVars() *localVars {
+	if fc.localVarsCache.tracked != nil {
+		return fc.localVarsCache
 	}
 
 	var (
@@ -218,14 +293,7 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 	}
 	info := fc.pass.TypesInfo
 
-	// A backward goto can run a declaration again between a check and a later use, so the value
-	// a variable had at the check may differ from the one at the use. Trust no variable then.
-	if containsGoto(body) {
-		fc.unchangedVarsCache.vars = make(map[*types.Var]struct{})
-		return fc.unchangedVarsCache.vars
-	}
-
-	unchanged, unstable := classifyVars(body, info)
+	tracked, unstable := classifyVars(body, info)
 	for _, fieldList := range fieldLists {
 		if fieldList == nil {
 			continue
@@ -233,16 +301,24 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 		for _, field := range fieldList.List {
 			for _, name := range field.Names {
 				if variable, ok := info.Defs[name].(*types.Var); ok {
-					unchanged[variable] = struct{}{}
+					tracked[variable] = struct{}{}
 				}
 			}
 		}
 	}
 	for variable := range unstable {
-		delete(unchanged, variable)
+		delete(tracked, variable)
+	}
+	fc.localVarsCache.tracked = tracked
+
+	// A backward goto can run a declaration again between a check and a later use, so the value
+	// a variable had at the check may differ from the one at the use. Trust no variable then.
+	if containsGoto(body) {
+		return fc.localVarsCache
 	}
 
 	// The next iteration of a loop runs the declarations in its body again, with the same effect.
+	unchanged := maps.Clone(tracked)
 	deleteLoopLocalVars(unchanged, body, info)
 
 	// classifyVars only reports writes that backpropagation cannot see; drop every variable that
@@ -261,8 +337,8 @@ func (fc *FunctionContext) unchangedVars() map[*types.Var]struct{} {
 		return true
 	})
 
-	fc.unchangedVarsCache.vars = unchanged
-	return unchanged
+	fc.localVarsCache.unchanged = unchanged
+	return fc.localVarsCache
 }
 
 // deleteLoopLocalVars removes from vars every variable declared inside the body of a for or range

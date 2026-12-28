@@ -448,12 +448,24 @@ func (m MapWrittenToRepr) String() string {
 // SliceAccess is when a slice value flows to a point where it is sliced, and thus must be non-nil
 type SliceAccess struct {
 	*ConsumeTriggerTautology
+
+	// Result is nil for an ordinary slice access. Otherwise, this trigger is only a placeholder: it
+	// records that the result of the slicing reaches Result, and never forms a full trigger itself.
+	// The result is nonnil as long as the slicing requires a nonnil slice, so Result matters only
+	// if a length-bound check shows that a nil slice can be sliced here, in which case the result
+	// is nil as well and Result applies to the slice.
+	Result *ConsumeTrigger
 }
 
 // equals returns true if the passed ConsumingAnnotationTrigger is equal to this one
 func (s *SliceAccess) equals(other ConsumingAnnotationTrigger) bool {
 	if other, ok := other.(*SliceAccess); ok {
-		return s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
+		if s.Result == nil || other.Result == nil {
+			return s.Result == other.Result &&
+				s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
+		}
+		return s.Result.equals(other.Result) &&
+			s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
 	}
 	return false
 }
@@ -462,6 +474,9 @@ func (s *SliceAccess) equals(other ConsumingAnnotationTrigger) bool {
 func (s *SliceAccess) Copy() ConsumingAnnotationTrigger {
 	copyConsumer := *s
 	copyConsumer.ConsumeTriggerTautology = s.ConsumeTriggerTautology.Copy().(*ConsumeTriggerTautology)
+	if s.Result != nil {
+		copyConsumer.Result = s.Result.Copy()
+	}
 	return &copyConsumer
 }
 

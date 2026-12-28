@@ -697,6 +697,14 @@ buildShadowMask:
 	// the "lifts", and where they will land once all accumulated
 	landings := make([]deferredLanding, 0, n)
 
+	// sliceResults holds the consumers of each LHS that is assigned a nonnil slicing result. They
+	// are added to the sliced operand only after all assertions have been lifted, like landings.
+	type sliceResult struct {
+		rhsVal    ast.Expr
+		consumers []*annotation.ConsumeTrigger
+	}
+	var sliceResults []sliceResult
+
 	for i := range lhs {
 		if !shadowMask[i] {
 			lhsVal, rhsVal := lhs[i], rhs[i]
@@ -771,6 +779,18 @@ buildShadowMask:
 					// We're in case B
 					switch len(rproducers) {
 					case 0:
+						if lhsNode, _ := rootNode.lookupPath(lpath); lhsNode != nil && isSliceExpr(rhsVal) {
+							consumers := make([]*annotation.ConsumeTrigger, 0, len(lhsNode.ConsumeTriggers()))
+							for _, c := range lhsNode.ConsumeTriggers() {
+								c = c.Copy()
+								if err := addAssignmentToConsumer(lhsVal, rhsVal, rootNode.Pass(), c.Annotation); err != nil {
+									return err
+								}
+								consumers = append(consumers, c)
+							}
+							sliceResults = append(sliceResults, sliceResult{rhsVal: rhsVal, consumers: consumers})
+						}
+
 						// lhsVal expression will never be nil here because rhsVal will never be nil
 						rootNode.AddProduction(&annotation.ProduceTrigger{
 							Annotation: &annotation.ProduceTriggerNever{},
@@ -814,6 +834,9 @@ buildShadowMask:
 	// Now we actually land each of the nodes lifted above, this guarantees parallelism
 	for _, landing := range landings {
 		rootNode.LandAtPath(landing.rhs, landing.lhsNode)
+	}
+	for _, result := range sliceResults {
+		rootNode.addSliceResultConsumers(result.rhsVal, result.consumers)
 	}
 
 	// Phase 2
