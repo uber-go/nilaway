@@ -2030,12 +2030,16 @@ func (u *UseAsErrorRetWithNilabilityUnknown) customPos() (token.Pos, bool) {
 // producer. More explanation of this mechanism is provided in the documentation for
 // `RootAssertionNode.AddGuardMatch`
 //
+// IsSliceWrite is true if Expr is a slice that is only indexed to assign to the element, e.g.,
+// `s[i] = x`. Like GuardMatched, it is true only if it holds along every path.
+//
 // nonnil(Guards)
 type ConsumeTrigger struct {
 	Annotation   ConsumingAnnotationTrigger
 	Expr         ast.Expr
 	Guards       guard.NonceSet
 	GuardMatched bool
+	IsSliceWrite bool
 }
 
 // equals compares two ConsumeTrigger pointers for equality
@@ -2044,6 +2048,7 @@ func (c *ConsumeTrigger) equals(c2 *ConsumeTrigger) bool {
 	// guard-set comparisons only run for the (rare) pairs that agree on them.
 	return c.Expr == c2.Expr &&
 		c.GuardMatched == c2.GuardMatched &&
+		c.IsSliceWrite == c2.IsSliceWrite &&
 		c.Annotation.equals(c2.Annotation) &&
 		c.Guards.Eq(c2.Guards)
 }
@@ -2084,6 +2089,7 @@ func MergeConsumeTriggerSlices(left, right []*ConsumeTrigger) []*ConsumeTrigger 
 					Expr:         outTrigger.Expr,
 					Guards:       outTrigger.Guards.Intersection(trigger.Guards),
 					GuardMatched: outTrigger.GuardMatched && trigger.GuardMatched,
+					IsSliceWrite: outTrigger.IsSliceWrite && trigger.IsSliceWrite,
 				}
 				return
 			}
@@ -2112,6 +2118,7 @@ func ConsumeTriggerSliceAsGuarded(slice []*ConsumeTrigger, guards ...guard.Nonce
 			Expr:         trigger.Expr,
 			Guards:       trigger.Guards.Copy().Add(guards...),
 			GuardMatched: trigger.GuardMatched,
+			IsSliceWrite: trigger.IsSliceWrite,
 		})
 	}
 	return out
