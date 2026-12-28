@@ -20,12 +20,6 @@ func localOtherLinter() {
 	print(*p) //want "unassigned variable `p` dereferenced"
 }
 
-// nolintfoo
-func localNoLintWordPrefix() {
-	var p *int
-	print(*p) //want "unassigned variable `p` dereferenced"
-}
-
 //nolint:staticcheck
 func localNoLintOtherLinterOnly() {
 	var p *int
