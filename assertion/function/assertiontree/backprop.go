@@ -64,6 +64,7 @@ func backpropAcrossBlock(rootNode *RootAssertionNode, block *cfg.Block) error {
 func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	// Runs before the type switch so that no early return below can skip it.
 	rootNode.functionContext.nilAssumptions.stripOnWrite(rootNode, node)
+	markMapKeyReassignments(rootNode, node)
 	switch n := node.(type) {
 	case *ast.ParenExpr:
 		return backpropAcrossNode(rootNode, n.X)
@@ -136,6 +137,15 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 // leaves the map operand itself untouched: `delete`/`clear` on a nil map is a no-op, and the
 // map stays non-nil.
 //
+// A consumer whose map key was reassigned between the removal and the read must not be matched
+// by a `delete` either: the removal is matched against the key value at removal time, not merely
+// the key variable's identity, so `delete(m, k); k = "y"; *m[k]` reads a different entry than
+// the one removed. Such consumers carry the reassigned key variables in ReassignedMapKeyVars
+// (see markMapKeyReassignments) and are kept here, to flow on to their usual producer, exactly
+// as if the deletion had not happened. A `clear` removes every entry, so reassigning the key
+// does not exempt a consumer from it; only reassigning a variable in the cleared map expression
+// itself (e.g., the `k` in `clear(m[k])`) does, since that changes which map was cleared.
+//
 // A consumer whose guard was established after the removal must not be matched here: a non-nil
 // check after the removal satisfies its consumer at the conditional edge, before backpropagation
 // reaches the removal, and an `ok` check after the removal leaves its consumer in the tree but
@@ -164,7 +174,7 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 		if entryNode == nil {
 			return
 		}
-		if matchRemovedEntry(rootNode, entryNode, entry) {
+		if matchRemovedEntry(rootNode, entryNode, entry, entry) {
 			detachFromParent(entryNode, whichChild)
 		}
 	case typeshelper.BuiltinClear:
@@ -191,7 +201,7 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 				kept = append(kept, child)
 				continue
 			}
-			if matchRemovedEntry(rootNode, child, indexChild.BuildExpr(mapExpr)) {
+			if matchRemovedEntry(rootNode, child, indexChild.BuildExpr(mapExpr), mapExpr) {
 				child.SetParent(nil)
 				continue
 			}
@@ -203,12 +213,19 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 
 // matchRemovedEntry matches the pending consumers in the subtree of node (the assertion node for
 // the removed map entry entryExpr, or a path below it) with an always-nilable producer, except
-// for GuardMatched consumers, whose guard was established after the removal (see
-// backpropAcrossMapRemoval). It reports whether the subtree is now empty and can be detached.
-func matchRemovedEntry(rootNode *RootAssertionNode, node AssertionNode, entryExpr ast.Expr) bool {
+// for GuardMatched consumers, whose guard was established after the removal, and consumers whose
+// map key was reassigned after the removal (see backpropAcrossMapRemoval). removedExpr is the
+// expression denoting what was removed - the entry `m[k]` for `delete`, the map itself for
+// `clear` - and a consumer is exempt only if a variable it records as reassigned occurs in
+// removedExpr, so reassigning an inner key does not exempt a read below a deleted outer entry.
+// It reports whether the subtree is now empty and can be detached.
+func matchRemovedEntry(
+	rootNode *RootAssertionNode, node AssertionNode, entryExpr, removedExpr ast.Expr,
+) bool {
+	removedVars := varsInExpr(rootNode, removedExpr)
 	var keptConsumers []*annotation.ConsumeTrigger
 	for _, consumer := range node.ConsumeTriggers() {
-		if consumer.GuardMatched {
+		if consumer.GuardMatched || keyReassignedAfterRemoval(consumer, removedVars) {
 			keptConsumers = append(keptConsumers, consumer)
 			continue
 		}
@@ -224,7 +241,7 @@ func matchRemovedEntry(rootNode *RootAssertionNode, node AssertionNode, entryExp
 
 	var keptChildren []AssertionNode
 	for _, child := range node.Children() {
-		if matchRemovedEntry(rootNode, child, child.BuildExpr(entryExpr)) {
+		if matchRemovedEntry(rootNode, child, child.BuildExpr(entryExpr), removedExpr) {
 			child.SetParent(nil)
 			continue
 		}
@@ -233,6 +250,190 @@ func matchRemovedEntry(rootNode *RootAssertionNode, node AssertionNode, entryExp
 	node.SetChildren(keptChildren)
 
 	return len(keptConsumers) == 0 && len(keptChildren) == 0
+}
+
+// keyReassignedAfterRemoval reports whether consumer records a reassignment, between the removal
+// and the consumption, of a variable occurring in the removed expression.
+func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars []*types.Var) bool {
+	for _, variable := range consumer.ReassignedMapKeyVars {
+		if slices.Contains(removedVars, variable) {
+			return true
+		}
+	}
+	return false
+}
+
+// markMapKeyReassignments records, on every pending consumer below a map index node, that the
+// node's key may have been reassigned by node. Backpropagation visits node after the consumers
+// it affects (they are later in the program), so when backpropagation later reaches a `delete`
+// of that entry, matchRemovedEntry can tell that the read's key value may differ from the value
+// at removal time and must not be matched against the deletion. Consumers created later in
+// backpropagation (reads earlier in the program, before this assignment) are not marked, and
+// merging intersects the recorded variables, so a reassignment on only one branch does not
+// exempt a read that is of the deleted entry on the other branch.
+//
+// Only direct assignments visible in this function's CFG are recorded: assignments (including
+// compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
+// AssignStmts), declarations, and increments/decrements. A key mutated through a pointer, a
+// closure, a method call, another goroutine, or another function is not recorded, which matches
+// the existing treatment of index expressions as stable across accesses (see the TODO in
+// ParseExprAsProducer); such a read may still be matched against an earlier `delete`.
+func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
+	var targets []ast.Expr
+	switch node := node.(type) {
+	case *ast.AssignStmt:
+		targets = node.Lhs
+	case *ast.ValueSpec:
+		targets = toExprSlice(node.Names)
+	case *ast.IncDecStmt:
+		targets = []ast.Expr{node.X}
+	default:
+		return
+	}
+	if len(rootNode.Children()) == 0 {
+		return
+	}
+
+	var targetLocations []ast.Expr
+	for _, target := range targets {
+		targetLocations = locationSubexprs(rootNode, target, targetLocations)
+	}
+	if len(targetLocations) == 0 {
+		return
+	}
+
+	var walk func(node AssertionNode)
+	walk = func(node AssertionNode) {
+		for _, child := range node.Children() {
+			if indexChild, ok := child.(*indexAssertionNode); ok &&
+				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) &&
+				keyMayChange(rootNode, indexChild.index, targetLocations) {
+				if vars := varsInExpr(rootNode, indexChild.index); len(vars) > 0 {
+					addReassignedMapKeyVars(child, vars)
+				}
+			}
+			walk(child)
+		}
+	}
+	walk(rootNode)
+}
+
+// addReassignedMapKeyVars adds vars to the ReassignedMapKeyVars of every consumer in the subtree
+// of node, copying consumers before mutating them since they may be shared with other blocks'
+// assertion trees.
+func addReassignedMapKeyVars(node AssertionNode, vars []*types.Var) {
+	consumers := node.ConsumeTriggers()
+	changed := false
+	for i, consumer := range consumers {
+		missing := false
+		for _, variable := range vars {
+			if !slices.Contains(consumer.ReassignedMapKeyVars, variable) {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			continue
+		}
+		if !changed {
+			consumers = slices.Clone(consumers)
+			changed = true
+		}
+		copied := consumer.Copy()
+		for _, variable := range vars {
+			if !slices.Contains(copied.ReassignedMapKeyVars, variable) {
+				copied.ReassignedMapKeyVars = append(copied.ReassignedMapKeyVars, variable)
+			}
+		}
+		consumers[i] = copied
+	}
+	if changed {
+		node.SetConsumeTriggers(consumers)
+	}
+	for _, child := range node.Children() {
+		addReassignedMapKeyVars(child, vars)
+	}
+}
+
+// keyMayChange reports whether assigning to any of targetLocations may change the value of the
+// map key expression key. It is deliberately conservative: any shared mutable location counts,
+// so assigning to `h.other` or `keys[1]` is treated as possibly changing the keys `h.k` and
+// `keys[0]`. Conservatism here can only lose a `delete` diagnostic, never invent one.
+func keyMayChange(rootNode *RootAssertionNode, key ast.Expr, targetLocations []ast.Expr) bool {
+	for _, keyLocation := range locationSubexprs(rootNode, key, nil) {
+		for _, targetLocation := range targetLocations {
+			if rootNode.eqStable(keyLocation, targetLocation) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// locationSubexprs appends the mutable locations occurring in expr to out: variables, field
+// selector chains, index expressions, and dereferences, together with the locations nested
+// inside them. Literals, constants, package names, and function names are not locations and are
+// skipped, as is the field name of a selector (the selector chain itself is the location).
+func locationSubexprs(rootNode *RootAssertionNode, expr ast.Expr, out []ast.Expr) []ast.Expr {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if _, ok := rootNode.ObjectOf(expr).(*types.Var); ok && expr.Name != "_" {
+			out = append(out, expr)
+		}
+	case *ast.SelectorExpr:
+		out = append(out, expr)
+		out = locationSubexprs(rootNode, expr.X, out)
+	case *ast.IndexExpr:
+		out = append(out, expr)
+		out = locationSubexprs(rootNode, expr.X, out)
+		out = locationSubexprs(rootNode, expr.Index, out)
+	case *ast.StarExpr:
+		out = append(out, expr)
+		out = locationSubexprs(rootNode, expr.X, out)
+	case *ast.BinaryExpr:
+		out = locationSubexprs(rootNode, expr.X, out)
+		out = locationSubexprs(rootNode, expr.Y, out)
+	case *ast.UnaryExpr:
+		out = locationSubexprs(rootNode, expr.X, out)
+	case *ast.CallExpr:
+		out = locationSubexprs(rootNode, expr.Fun, out)
+		for _, arg := range expr.Args {
+			out = locationSubexprs(rootNode, arg, out)
+		}
+	case *ast.SliceExpr:
+		out = locationSubexprs(rootNode, expr.X, out)
+		for _, bound := range []ast.Expr{expr.Low, expr.High, expr.Max} {
+			if bound != nil {
+				out = locationSubexprs(rootNode, bound, out)
+			}
+		}
+	case *ast.TypeAssertExpr:
+		out = locationSubexprs(rootNode, expr.X, out)
+	case *ast.CompositeLit:
+		for _, elt := range expr.Elts {
+			out = locationSubexprs(rootNode, elt, out)
+		}
+	case *ast.KeyValueExpr:
+		out = locationSubexprs(rootNode, expr.Value, out)
+	}
+	return out
+}
+
+// varsInExpr returns the distinct variables occurring in expr, excluding field names, package
+// names, constants, and function names.
+func varsInExpr(rootNode *RootAssertionNode, expr ast.Expr) []*types.Var {
+	var vars []*types.Var
+	for _, location := range locationSubexprs(rootNode, expr, nil) {
+		ident, ok := location.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if variable, ok := rootNode.ObjectOf(ident).(*types.Var); ok &&
+			!slices.Contains(vars, variable) {
+			vars = append(vars, variable)
+		}
+	}
+	return vars
 }
 
 // backpropAcrossSend handles backpropagation for send statements. It is designed to be called from
@@ -370,9 +571,11 @@ func backpropAcrossReturn(rootNode *RootAssertionNode, node *ast.ReturnStmt) err
 									RetStmt:              node,
 									IsTrackingAlwaysSafe: true,
 								},
-								Expr:         trigger.Consumer.Expr,
-								Guards:       trigger.Consumer.Guards,
-								GuardMatched: trigger.Consumer.GuardMatched,
+								Expr:                 trigger.Consumer.Expr,
+								Guards:               trigger.Consumer.Guards,
+								GuardMatched:         trigger.Consumer.GuardMatched,
+								IsSliceWrite:         trigger.Consumer.IsSliceWrite,
+								ReassignedMapKeyVars: slices.Clone(trigger.Consumer.ReassignedMapKeyVars),
 							},
 						}
 
