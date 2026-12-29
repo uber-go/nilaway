@@ -190,7 +190,12 @@ func main() {
 	//
 	// `nilaway -flag1 <VALUE1> -flag2 <VALUE> ./...`
 	//
-	config.Analyzer.Flags.VisitAll(func(f *flag.Flag) { flag.Var(f.Value, f.Name, f.Usage) })
+	config.Analyzer.Flags.VisitAll(func(f *flag.Flag) {
+		// The standalone driver does not guarantee separate analysis of library code.
+		if f.Name != config.DriverAllowsSkippingTestPackageAnalysisFlag {
+			flag.Var(f.Value, f.Name, f.Usage)
+		}
+	})
 
 	// Add two more flags to the driver for error suppression since singlechecker does not support it.
 	wd, err := os.Getwd()
