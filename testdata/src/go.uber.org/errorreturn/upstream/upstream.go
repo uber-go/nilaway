@@ -176,3 +176,74 @@ func NewResultWithDeferredMutationExplicitReturn(i int) (result *Result, err err
 	}
 	return &Result{}, nil
 }
+
+// NewResultWithSyncClosureMutationExplicitReturn assigns nil to the named
+// result from a closure that is invoked immediately, so it completes before
+// the explicit return assigns the non-nil result. The synchronous closure
+// must not be treated as a post-return mutation.
+func NewResultWithSyncClosureMutationExplicitReturn(i int) (result *Result, err error) {
+	func() { result = nil }()
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}
+
+// NewResultWithSyncClosureMutationBareReturn returns nil: the immediately
+// invoked closure overwrites the named result after its non-nil assignment
+// and the bare return then returns that nil value, so the tracked pre-closure
+// value must not support an always-safe conclusion.
+func NewResultWithSyncClosureMutationBareReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	func() { result = nil }()
+	if i > 0 {
+		err = &resultError{}
+	}
+	return
+}
+
+// NewResultWithSyncClosureMutationNamedReturn is the explicit form of
+// NewResultWithSyncClosureMutationBareReturn: returning the named result
+// itself returns the nil value the synchronous closure assigned.
+func NewResultWithSyncClosureMutationNamedReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	func() { result = nil }()
+	if i > 0 {
+		return result, &resultError{}
+	}
+	return result, nil
+}
+
+// NewResultWithNestedSyncClosureInDeferredMutation returns nil because the
+// immediately invoked closure runs inside a deferred closure, after the
+// return values are set.
+func NewResultWithNestedSyncClosureInDeferredMutation(i int) (result *Result, err error) {
+	defer func() { func() { result = nil }() }()
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}
+
+// NewResultWithDeferredClosureInSyncClosureMutation assigns nil to the named
+// result from a closure deferred inside a synchronous closure, so it runs when
+// the synchronous closure returns, before the explicit return assigns the
+// non-nil result.
+func NewResultWithDeferredClosureInSyncClosureMutation(i int) (result *Result, err error) {
+	func() { defer func() { result = nil }() }()
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}
+
+// NewResultWithGoClosureMutation may return a nil result because the closure
+// launched with go can run after the return values are set and overwrite the
+// named result.
+func NewResultWithGoClosureMutation(i int) (result *Result, err error) {
+	go func() { result = nil }()
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}

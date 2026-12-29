@@ -119,3 +119,46 @@ func testDeferredMutationExplicitReturnFromOtherPackage() {
 	x, _ := upstream.NewResultWithDeferredMutationExplicitReturn(1)
 	print(x.V) //want "result 0 of `NewResultWithDeferredMutationExplicitReturn\\(\\)` lacking guarding"
 }
+
+// The synchronous closure completes before the explicit return assigns the
+// non-nil result, so ignoring the error must not be reported.
+func testSyncClosureMutationExplicitReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationExplicitReturn(1)
+	print(x.V)
+}
+
+// The synchronous closure nils the named result before the bare return, so
+// this dereference must be reported.
+func testSyncClosureMutationBareReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationBareReturn(1)
+	print(x.V) //want "result 0 of `NewResultWithSyncClosureMutationBareReturn\\(\\)` lacking guarding"
+}
+
+// Same synchronous-closure case returning the named result explicitly.
+func testSyncClosureMutationNamedReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationNamedReturn(1)
+	print(x.V) //want "result 0 of `NewResultWithSyncClosureMutationNamedReturn\\(\\)` lacking guarding"
+}
+
+// The inner closure is invoked immediately, but inside a deferred closure,
+// so it still runs after the return values are set and this dereference
+// must be reported.
+func testNestedSyncClosureInDeferredMutationFromOtherPackage() {
+	x, _ := upstream.NewResultWithNestedSyncClosureInDeferredMutation(1)
+	print(x.V) //want "result 0 of `NewResultWithNestedSyncClosureInDeferredMutation\\(\\)` lacking guarding"
+}
+
+// The deferred closure runs when the synchronous closure returns, before the
+// explicit return assigns the non-nil result, so ignoring the error must not
+// be reported.
+func testDeferredClosureInSyncClosureMutationFromOtherPackage() {
+	x, _ := upstream.NewResultWithDeferredClosureInSyncClosureMutation(1)
+	print(x.V)
+}
+
+// The closure launched with go can overwrite the named result after the
+// return values are set, so this dereference must be reported.
+func testGoClosureMutationFromOtherPackage() {
+	x, _ := upstream.NewResultWithGoClosureMutation(1)
+	print(x.V) //want "result 0 of `NewResultWithGoClosureMutation\\(\\)` lacking guarding"
+}

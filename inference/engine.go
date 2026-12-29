@@ -265,7 +265,20 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 	// constant; an ok-returning function can still return nil together with a
 	// non-constant ok value, and propagating an always-safe conclusion for it would
 	// drop genuine nil dereferences downstream.
-	for site, returnTriggers := range mapSiteReturn {
+	// Record the conclusions in trigger order rather than map iteration order:
+	// InferredMap preserves insertion order when it exports and encodes facts, so
+	// ranging over the map directly would make the encoded package facts differ
+	// between identical analyses. Each site's first tracking-trigger index is
+	// distinct, so this order is total.
+	returnSites := make([]primitiveSite, 0, len(mapSiteReturn))
+	for site := range mapSiteReturn {
+		returnSites = append(returnSites, site)
+	}
+	slices.SortFunc(returnSites, func(a, b primitiveSite) int {
+		return cmp.Compare(mapSiteReturn[a].indices[0], mapSiteReturn[b].indices[0])
+	})
+	for _, site := range returnSites {
+		returnTriggers := mapSiteReturn[site]
 		if !returnTriggers.isErrReturning ||
 			!allReturnTriggersNonNil(pkgFullTriggers, returnTriggers.indices) {
 			continue
