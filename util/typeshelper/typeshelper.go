@@ -138,6 +138,25 @@ func IsDeeplyArrayOrArrayPtr(t types.Type) bool {
 	})
 }
 
+// HasStableLength returns true if the length of a value of type `t` changes only when the value
+// itself is reassigned, i.e., `t` is a string, slice, array, or pointer to an array. Maps and
+// channels are excluded since writes, sends and receives change their lengths without assigning
+// the variable. For type parameters, every term of the constraint's type set must qualify.
+func HasStableLength(t types.Type) bool {
+	return underlyingAlwaysSatisfies(t, func(u types.Type) bool {
+		switch u := u.(type) {
+		case *types.Slice, *types.Array:
+			return true
+		case *types.Pointer:
+			_, ok := u.Elem().Underlying().(*types.Array)
+			return ok
+		case *types.Basic:
+			return u.Info()&types.IsString != 0
+		}
+		return false
+	})
+}
+
 // underlyingAlwaysSatisfies reports whether the underlying type of `t` satisfies pred. Named
 // types and aliases are resolved via Underlying(). For type parameters, the underlying type of
 // every term in the constraint's normalized type set must satisfy pred. This is conservative:

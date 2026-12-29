@@ -183,6 +183,10 @@ func (r *RootAssertionNode) MinimalString() string {
 
 // AddNewTriggers adds the given new triggers to the existing set of triggers of this node
 func (r *RootAssertionNode) AddNewTriggers(newTrigger ...annotation.FullTrigger) {
+	// Placeholders for the result of a slicing are not consumers of their own.
+	newTrigger = slices.DeleteFunc(slices.Clone(newTrigger), func(trigger annotation.FullTrigger) bool {
+		return isSliceResult(trigger.Consumer)
+	})
 	r.triggers = annotation.MergeFullTriggers(r.triggers, newTrigger...)
 }
 
@@ -419,6 +423,7 @@ func (r *RootAssertionNode) AddConsumption(consumer *annotation.ConsumeTrigger) 
 					Consumer: consumer,
 				})
 			}
+			r.addSliceResultConsumers(consumer.Expr, []*annotation.ConsumeTrigger{consumer})
 			return
 		}
 		if len(producers) != 1 {
@@ -1115,7 +1120,9 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			// safe slicing contains b[:0] b[0:0] b[0:] b[:] b[:0:0] b[0:0:0] and length-bounded
 			// forms such as b[:len(b)], which are safe even when b is nil, so we do not create
 			// consumer triggers for those slicing. For all the other slicing, the slice must be
-			// nonnil, so we create a consumer trigger.
+			// nonnil, so we create a consumer trigger. A later check such as `n <= cap(b)` may
+			// still discharge it (see dischargeBoundedSliceAccesses).
+			r.functionContext.slicedOperands[expr.X] = expr
 			r.AddConsumption(&annotation.ConsumeTrigger{
 				Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
 				Expr:       expr.X,
