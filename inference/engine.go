@@ -275,7 +275,22 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 		// overconstraint conflict in this package instead of letting the downstream
 		// guard-missing trigger report conservatively.
 		if val, ok := e.inferredMap.Load(site); ok {
-			if determined, ok := val.(*DeterminedVal); ok && determined.Bool.Val() {
+			if determined, ok := val.(*DeterminedVal); ok {
+				if determined.Bool.Val() {
+					continue
+				}
+				// The site is already determined non-nil. If that is only because of
+				// an explicit nonnil annotation, preserve the always-safe conclusion
+				// alongside it by relabeling the site: the two explanations agree on
+				// the value, so this changes no inference outcome, but downstream
+				// packages recognize the always-safe label (and only that label) as
+				// license to drop guard-missing triggers. Without the relabel, an
+				// annotated always-safe result would still be reported downstream
+				// whenever the error is ignored, because observeSiteExplanation
+				// keeps the first of two agreeing explanations.
+				if _, isAnnotation := determined.Bool.(FalseBecauseAnnotation); isAnnotation {
+					e.inferredMap.StoreDetermined(site, FalseBecauseAlwaysSafeErrorReturn{ReturnPos: site.Position})
+				}
 				continue
 			}
 		}

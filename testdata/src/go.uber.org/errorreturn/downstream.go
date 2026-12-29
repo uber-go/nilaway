@@ -85,3 +85,37 @@ func testPossiblyNilResultWithOkFromOtherPackage() {
 	}
 	print(x.V) //want "literal `nil` returned from `NewResultWithOk\\(\\)`"
 }
+
+// The callback can return a nil result, so this dereference must be
+// reported even though the other return path is non-nil.
+func testResultViaCallbackFromOtherPackage(cb func() (*upstream.Result, error)) {
+	x, _ := upstream.NewResultViaCallback(1, cb)
+	print(x.V) //want "result 0 of `NewResultViaCallback\\(\\)` lacking guarding"
+}
+
+// The bare return yields a nil blank named result, so this dereference
+// must be reported.
+func testBlankNamedResultFromOtherPackage() {
+	x, _ := upstream.NewResultWithBlankNamedResult(1)
+	print(x.V) //want "result 0 of `NewResultWithBlankNamedResult\\(\\)` lacking guarding"
+}
+
+// The deferred closure overwrites the named result with nil, so this
+// dereference must be reported.
+func testDeferredMutationResultFromOtherPackage() {
+	x, _ := upstream.NewResultWithDeferredMutation(1)
+	print(x.V) //want "result 0 of `NewResultWithDeferredMutation\\(\\)` lacking guarding"
+}
+
+// The result is annotated nonnil and is non-nil on every return path,
+// including the error path, so ignoring the error must not be reported.
+func testAnnotatedNonNilResultFromOtherPackage() {
+	x, _ := upstream.NewAnnotatedNonNilResult(1)
+	print(x.V)
+}
+
+// Same deferred-mutation case with explicit returns.
+func testDeferredMutationExplicitReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithDeferredMutationExplicitReturn(1)
+	print(x.V) //want "result 0 of `NewResultWithDeferredMutationExplicitReturn\\(\\)` lacking guarding"
+}

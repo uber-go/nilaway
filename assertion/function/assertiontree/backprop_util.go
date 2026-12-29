@@ -193,8 +193,22 @@ func computeAndConsumeResults(rootNode *RootAssertionNode, node *ast.ReturnStmt)
 	if len(node.Results) == 1 {
 		if tupleResult, ok := rootNode.Pass().TypesInfo.Types[node.Results[0]].Type.(*types.Tuple); ok && tupleResult.Len() > 1 {
 			// We're returning a multiply returning function, but one that couldn't be parsed in
-			// backpropAcrossReturn (likely due to being anonymous)
-			// there is no consumption we can compute here, so abort
+			// backpropAcrossReturn (for example, a callback variable: `return cb()`), so there
+			// is no consumption we can compute here. This return path must still be recorded
+			// for always-safe tracking, though: without a tracking trigger for it, the
+			// inference engine would see only the other return paths and could conclude that
+			// a result is non-nil on every path even though this call can return nil. Record
+			// a blocking (potentially nil) tracking trigger for each guarded result instead.
+			sig := rootNode.FuncObj().Signature()
+			if typeshelper.FuncIsErrReturning(sig) || typeshelper.FuncIsOkReturning(sig) {
+				for i := 0; i < tupleResult.Len()-1; i++ {
+					if typeshelper.TypeBarsNilness(sig.Results().At(i).Type()) {
+						continue
+					}
+					addAlwaysSafeBlockingTrigger(rootNode, node.Results[0], i, node, false, /* isNamedReturn */
+						&annotation.ProduceTriggerTautology{})
+				}
+			}
 			return nil
 		}
 	}
@@ -395,12 +409,141 @@ func createGeneralReturnConsumers(rootNode *RootAssertionNode, results []ast.Exp
 	}
 }
 
+// addAlwaysSafeBlockingTrigger records an always-safe tracking trigger whose producer is
+// potentially nil, so the inference engine cannot conclude that the result at retNum is
+// non-nil on every return path. It is used for return paths whose returned value cannot be
+// tracked precisely (a multi-value call through a callback, a blank named result on a bare
+// return, or a named result that deferred code can overwrite after the return values are
+// set): recording the path as potentially nil keeps the always-safe conclusion sound without
+// affecting the normal consumers for the return.
+func addAlwaysSafeBlockingTrigger(rootNode *RootAssertionNode, expr ast.Expr, retNum int, retStmt *ast.ReturnStmt, isNamedReturn bool, producer annotation.ProducingAnnotationTrigger) {
+	rootNode.AddNewTriggers(annotation.FullTrigger{
+		Producer: &annotation.ProduceTrigger{
+			Annotation: producer,
+			Expr:       expr,
+		},
+		Consumer: &annotation.ConsumeTrigger{
+			Annotation: &annotation.UseAsReturn{
+				TriggerIfNonNil: &annotation.TriggerIfNonNil{
+					Ann: &annotation.RetAnnotationKey{
+						FuncDecl: rootNode.FuncObj(),
+						RetNum:   retNum,
+					},
+				},
+				IsNamedReturn:        isNamedReturn,
+				IsTrackingAlwaysSafe: true,
+				RetStmt:              retStmt},
+			Expr:   expr,
+			Guards: guard.NoGuards(),
+		},
+	})
+}
+
+// namedResultMutatedVisitor collects the indices of named results that code other than the
+// function's own straight-line flow can overwrite: assignments inside a function literal
+// (which may run deferred, after the return values are set) and address-taken named results
+// (which any callee holding the pointer can overwrite). The value tracked at a return
+// statement is the pre-defer value, so such results must not be treated as always-safe.
+type namedResultMutatedVisitor struct {
+	rootNode  *RootAssertionNode
+	byObject  map[types.Object]int
+	mutated   map[int]bool
+	inClosure bool
+}
+
+func (v namedResultMutatedVisitor) Visit(node ast.Node) ast.Visitor {
+	switch node := node.(type) {
+	case *ast.FuncLit:
+		v.inClosure = true
+	case *ast.AssignStmt:
+		if v.inClosure {
+			for _, lhs := range node.Lhs {
+				v.markIfNamedResult(lhs)
+			}
+		}
+	case *ast.RangeStmt:
+		if v.inClosure && node.Tok == token.ASSIGN {
+			v.markIfNamedResult(node.Key)
+			v.markIfNamedResult(node.Value)
+		}
+	case *ast.UnaryExpr:
+		if node.Op == token.AND {
+			v.markIfNamedResult(node.X)
+		}
+	}
+	return v
+}
+
+func (v namedResultMutatedVisitor) markIfNamedResult(expr ast.Expr) {
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return
+	}
+	if index, ok := v.byObject[v.rootNode.ObjectOf(ident)]; ok {
+		v.mutated[index] = true
+	}
+}
+
+// namedResultsMutatedAfterReturn returns the indices of the enclosing function's named
+// results that may be overwritten after the return values are set (see
+// namedResultMutatedVisitor). It returns nil for functions without named results.
+func namedResultsMutatedAfterReturn(rootNode *RootAssertionNode) map[int]bool {
+	decl := rootNode.FuncDecl()
+	if decl == nil || decl.Body == nil || decl.Type.Results == nil {
+		return nil
+	}
+	byObject := make(map[types.Object]int)
+	index := 0
+	for _, field := range decl.Type.Results.List {
+		if len(field.Names) == 0 {
+			index++
+			continue
+		}
+		for _, name := range field.Names {
+			if name.Name != "_" {
+				if obj := rootNode.ObjectOf(name); obj != nil {
+					byObject[obj] = index
+				}
+			}
+			index++
+		}
+	}
+	if len(byObject) == 0 {
+		return nil
+	}
+	visitor := namedResultMutatedVisitor{
+		rootNode: rootNode,
+		byObject: byObject,
+		mutated:  make(map[int]bool),
+	}
+	ast.Walk(visitor, decl.Body)
+	return visitor.mutated
+}
+
 // createReturnConsumersForAlwaysSafe creates return consumers for the non-return expressions in the return statement
 // for tracking potential "always safe" cases
 func createReturnConsumersForAlwaysSafe(rootNode *RootAssertionNode, nonErrResults []ast.Expr, retStmt *ast.ReturnStmt, isNamedReturn bool) {
+	mutated := namedResultsMutatedAfterReturn(rootNode)
 	for i := range nonErrResults {
-		// don't do anything if the expression is a blank identifier ("_")
 		if asthelper.IsEmptyExpr(nonErrResults[i]) {
+			// A blank named result on a bare return is never assigned, so the caller
+			// receives the zero value (nil for a nilable result). Record that path as
+			// potentially nil instead of leaving it untracked, which would let the
+			// other return paths alone decide the always-safe conclusion.
+			if !typeshelper.TypeBarsNilness(rootNode.FuncObj().Signature().Results().At(i).Type()) {
+				addAlwaysSafeBlockingTrigger(rootNode, nonErrResults[i], i, retStmt, isNamedReturn,
+					&annotation.BlankVarReturn{ProduceTriggerTautology: &annotation.ProduceTriggerTautology{}})
+			}
+			continue
+		}
+		if mutated[i] {
+			// Deferred code (or a holder of the result's address) can overwrite this
+			// named result after the return values are set, so the value tracked here
+			// is only the pre-defer value and cannot support an always-safe conclusion.
+			if !typeshelper.TypeBarsNilness(rootNode.FuncObj().Signature().Results().At(i).Type()) {
+				addAlwaysSafeBlockingTrigger(rootNode, nonErrResults[i], i, retStmt, isNamedReturn,
+					&annotation.ProduceTriggerTautology{})
+			}
 			continue
 		}
 

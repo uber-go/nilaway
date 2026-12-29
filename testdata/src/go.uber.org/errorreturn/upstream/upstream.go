@@ -120,3 +120,59 @@ func NewResultWithOk(i int) (*Result, bool) {
 	ok := i == 0
 	return nil, ok
 }
+
+// NewResultViaCallback can return a nil result from the callback, so the
+// non-nil result on the other path must not make the result always-safe:
+// the multi-value `return cb()` path has to be tracked as well.
+func NewResultViaCallback(i int, cb func() (*Result, error)) (*Result, error) {
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return cb()
+}
+
+// NewResultWithBlankNamedResult returns a nil result on the bare-return
+// path, since a blank named result is never assigned. That path must be
+// tracked even though the result has no name.
+func NewResultWithBlankNamedResult(i int) (_ *Result, err error) {
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return
+}
+
+// NewResultWithDeferredMutation returns a nil result because the deferred
+// closure runs after the return values are set and overwrites the named
+// result. The pre-defer value must not be treated as always-safe.
+func NewResultWithDeferredMutation(i int) (result *Result, err error) {
+	result = &Result{}
+	defer func() { result = nil }()
+	if i > 0 {
+		err = &resultError{}
+	}
+	return
+}
+
+// NewAnnotatedNonNilResult always returns a non-nil result and says so with
+// an annotation. The always-safe conclusion must be preserved alongside
+// the annotation so downstream packages can still drop the guard-missing
+// trigger.
+//
+// nonnil(result 0)
+func NewAnnotatedNonNilResult(i int) (*Result, error) {
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}
+
+// NewResultWithDeferredMutationExplicitReturn is the explicit-return form of
+// NewResultWithDeferredMutation: the returned values are assigned to the
+// named results first, and the deferred closure then overwrites the result.
+func NewResultWithDeferredMutationExplicitReturn(i int) (result *Result, err error) {
+	defer func() { result = nil }()
+	if i > 0 {
+		return &Result{}, &resultError{}
+	}
+	return &Result{}, nil
+}
