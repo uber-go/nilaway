@@ -1167,6 +1167,15 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 // is an anonymous function, it will return the fake function declaration created in the
 // function analyzer
 func getFuncIdent(expr *ast.CallExpr, fc *FunctionContext) *ast.Ident {
+	// Resolve calls with explicit type arguments, e.g. f[T]() or f[T, U]().
+	// The type checker distinguishes f[T]() from an indexed call like handlers[i]().
+	switch expr.Fun.(type) {
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		target, ok := typeshelper.ResolveStaticCallTarget(fc.pass.TypesInfo, expr)
+		if !ok || !canReuseGenericAnalysis(target) {
+			return nil
+		}
+	}
 	ident := asthelper.FuncIdentFromCallExpr(expr)
 
 	var funcLit *ast.FuncLit
@@ -1185,6 +1194,21 @@ func getFuncIdent(expr *ast.CallExpr, fc *FunctionContext) *ast.Ident {
 	}
 
 	return ident
+}
+
+// canReuseGenericAnalysis reports whether the declaration's parameter and result
+// annotations apply unchanged to this call.
+//
+// We can reuse the analysis of func freshPair[A, B any]() (*int, *string)
+// because the result types are fixed.
+//
+// We cannot reuse the analysis of func zeroPair[A, B any]() (a A, b B) { return }.
+// The first result is 0 in zeroPair[int, string]() and nil in zeroPair[*int, string]().
+func canReuseGenericAnalysis(target typeshelper.StaticCallTarget) bool {
+	decl, inst := target.Origin.Signature(), target.Signature
+	return decl.Recv() == nil &&
+		types.Identical(decl.Params(), inst.Params()) &&
+		types.Identical(decl.Results(), inst.Results())
 }
 
 // getFuncLitFromAssignment if the declaration of the ident is an assignment

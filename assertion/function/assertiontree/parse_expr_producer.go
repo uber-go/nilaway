@@ -442,6 +442,10 @@ func (r *RootAssertionNode) ParseExprAsProducer(expr ast.Expr, doNotTrack bool) 
 			if r.Pass().TypesInfo.Types[expr.Fun].IsType() {
 				return nil, nil
 			}
+			// Resolve the callee first to preserve each result's nilability.
+			if id := getFuncIdent(expr, &r.functionContext); id != nil {
+				return nil, r.getFuncReturnProducers(id, expr)
+			}
 			sig := typeshelper.GetFuncSignature(r.Pass().TypesInfo.TypeOf(expr.Fun))
 			if sig == nil || !typeshelper.FuncIsErrReturning(sig) {
 				return nil, nil
