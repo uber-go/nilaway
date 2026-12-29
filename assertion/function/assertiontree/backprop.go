@@ -82,6 +82,10 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	case *ast.SendStmt:
 		return backpropAcrossSend(rootNode, n)
 	case *ast.ExprStmt:
+		// A `delete`/`clear` call must be handled before AddComputation so that only consumers
+		// after the removal (already in the tree) are matched, not consumers created by
+		// evaluating the removal's own arguments.
+		backpropAcrossMapRemoval(rootNode, n.X)
 		rootNode.AddComputation(n.X)
 	case *ast.GoStmt:
 		rootNode.AddComputation(n.Call)
@@ -93,6 +97,7 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	case *ast.BinaryExpr:
 		rootNode.AddComputation(n)
 	case *ast.CallExpr:
+		backpropAcrossMapRemoval(rootNode, n)
 		rootNode.AddComputation(n)
 	case *ast.UnaryExpr:
 		rootNode.AddComputation(n)
@@ -118,6 +123,116 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	}
 
 	return nil
+}
+
+// backpropAcrossMapRemoval handles a builtin `delete(m, k)` or `clear(m)` call expression,
+// and does nothing for any other expression.
+//
+// Removing an entry makes a later read of it yield the zero value, so in backpropagation the
+// removal produces nil for the removed entry (for `clear`, for every tracked entry of the map):
+// pending consumers of the entry are matched with an always-nilable producer before
+// backpropagation can cross an earlier `ok`/non-nil check on the entry and satisfy them with
+// that now-stale guard. This mirrors how an assignment `m[k] = nil` is already handled, and it
+// leaves the map operand itself untouched: `delete`/`clear` on a nil map is a no-op, and the
+// map stays non-nil.
+//
+// A consumer whose guard was established after the removal must not be matched here: a non-nil
+// check after the removal satisfies its consumer at the conditional edge, before backpropagation
+// reaches the removal, and an `ok` check after the removal leaves its consumer in the tree but
+// marked GuardMatched once backpropagation crosses the `v, ok := m[k]` assignment, which is
+// still before (in backpropagation order) a removal that precedes that assignment in the
+// program. GuardMatched consumers are therefore kept, to flow on to their usual producer. A
+// nonnil assignment between the removal and the read likewise satisfies the consumer first.
+func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return
+	}
+
+	switch rootNode.ObjectOf(fun) {
+	case typeshelper.BuiltinDelete:
+		if len(call.Args) != 2 {
+			return
+		}
+		entry := &ast.IndexExpr{X: call.Args[0], Lbrack: call.Lparen, Index: call.Args[1]}
+		path, _ := rootNode.ParseExprAsProducer(entry, false)
+		entryNode, whichChild := rootNode.lookupPath(path)
+		if entryNode == nil {
+			return
+		}
+		if matchRemovedEntry(rootNode, entryNode, entry) {
+			detachFromParent(entryNode, whichChild)
+		}
+	case typeshelper.BuiltinClear:
+		if len(call.Args) != 1 {
+			return
+		}
+		mapExpr := call.Args[0]
+		if !typeshelper.IsDeeplyType[*types.Map](rootNode.Pass().TypesInfo.TypeOf(mapExpr)) {
+			// `clear` also accepts slices; only map entries are handled here.
+			return
+		}
+		path, _ := rootNode.ParseExprAsProducer(mapExpr, false)
+		mapNode, _ := rootNode.lookupPath(path)
+		if mapNode == nil {
+			return
+		}
+		// Match every tracked index child of the map, keeping any other children (e.g. fields
+		// of a struct value stored in the map's parent path) and any index child that still
+		// has guard-matched consumers in place.
+		kept := make([]AssertionNode, 0, len(mapNode.Children()))
+		for _, child := range mapNode.Children() {
+			indexChild, isIndex := child.(*indexAssertionNode)
+			if !isIndex || !typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) {
+				kept = append(kept, child)
+				continue
+			}
+			if matchRemovedEntry(rootNode, child, indexChild.BuildExpr(mapExpr)) {
+				child.SetParent(nil)
+				continue
+			}
+			kept = append(kept, child)
+		}
+		mapNode.SetChildren(kept)
+	}
+}
+
+// matchRemovedEntry matches the pending consumers in the subtree of node (the assertion node for
+// the removed map entry entryExpr, or a path below it) with an always-nilable producer, except
+// for GuardMatched consumers, whose guard was established after the removal (see
+// backpropAcrossMapRemoval). It reports whether the subtree is now empty and can be detached.
+func matchRemovedEntry(rootNode *RootAssertionNode, node AssertionNode, entryExpr ast.Expr) bool {
+	var keptConsumers []*annotation.ConsumeTrigger
+	for _, consumer := range node.ConsumeTriggers() {
+		if consumer.GuardMatched {
+			keptConsumers = append(keptConsumers, consumer)
+			continue
+		}
+		rootNode.AddNewTriggers(annotation.FullTrigger{
+			Producer: &annotation.ProduceTrigger{
+				Annotation: &annotation.ProduceTriggerTautology{},
+				Expr:       entryExpr,
+			},
+			Consumer: consumer,
+		})
+	}
+	node.SetConsumeTriggers(keptConsumers)
+
+	var keptChildren []AssertionNode
+	for _, child := range node.Children() {
+		if matchRemovedEntry(rootNode, child, child.BuildExpr(entryExpr)) {
+			child.SetParent(nil)
+			continue
+		}
+		keptChildren = append(keptChildren, child)
+	}
+	node.SetChildren(keptChildren)
+
+	return len(keptConsumers) == 0 && len(keptChildren) == 0
 }
 
 // backpropAcrossSend handles backpropagation for send statements. It is designed to be called from

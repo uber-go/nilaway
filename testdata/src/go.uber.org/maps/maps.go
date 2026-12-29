@@ -1512,3 +1512,110 @@ func testIndexExprAsKey(i int) {
 		}
 	}
 }
+
+// BELOW TESTS CHECK THAT `delete`/`clear` INVALIDATE A GUARD ON A MAP ENTRY (issue #616):
+// a presence/`ok` or non-nil check on `m[k]` says nothing about a later read of `m[k]` once the
+// entry has been removed, because the later read yields the zero value. Each scenario uses its
+// own local map so that diagnostics are not deduplicated across scenarios.
+
+func testDeleteAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m["x"]; ok {
+		delete(m, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m["x"]; ok {
+		clear(m)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	if m["x"] != nil {
+		delete(m, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	if m["x"] != nil {
+		clear(m)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteClearSafeControls checks the removals that must stay quiet: the saved value is
+// unaffected, deleting a different key does not remove the checked entry, re-assigning a nonnil
+// value after removal re-establishes the entry, and a check made after the removal still guards.
+func testDeleteClearSafeControls() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if p, ok := m["x"]; ok {
+		delete(m, "x")
+		print(*p) // safe: p was read before the deletion
+	}
+	if _, ok := m["y"]; ok {
+		delete(m, "x")
+		print(*m["y"]) // safe: a different key was deleted
+	}
+
+	m2 := map[string]*int{"x": new(int)}
+	if _, ok := m2["x"]; ok {
+		delete(m2, "x")
+		m2["x"] = new(int)
+		print(*m2["x"]) // safe: the entry was re-assigned a nonnil value
+	}
+	if m2["x"] != nil {
+		clear(m2)
+		m2["x"] = new(int)
+		print(*m2["x"]) // safe: the entry was re-assigned a nonnil value
+	}
+
+	m3 := map[string]*int{"x": new(int)}
+	delete(m3, "x")
+	if _, ok := m3["x"]; ok {
+		print(*m3["x"]) // safe: the check happens after the deletion
+	}
+	clear(m3)
+	if m3["x"] != nil {
+		print(*m3["x"]) // safe: the check happens after the clear
+	}
+}
+
+// testDeleteBetweenOkReadAndCheck checks that removing the entry after the `ok` read but before
+// the check is still reported: the check establishes presence at read time, not at use time.
+func testDeleteBetweenOkReadAndCheck() {
+	m := map[string]*int{"x": new(int)}
+	_, ok := m["x"]
+	delete(m, "x")
+	if ok {
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteInLoopAfterGuardedRead checks the drain pattern: each iteration re-checks presence
+// before reading, so deleting after the read must stay quiet.
+func testDeleteInLoopAfterGuardedRead() {
+	m := map[string]*int{"x": new(int)}
+	for {
+		if _, ok := m["x"]; ok {
+			print(*m["x"])
+			delete(m, "x")
+		} else {
+			break
+		}
+	}
+	for {
+		if m["x"] != nil {
+			print(*m["x"])
+			clear(m)
+		} else {
+			break
+		}
+	}
+}
