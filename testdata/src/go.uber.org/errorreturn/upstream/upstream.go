@@ -33,3 +33,90 @@ func EntryPoint(cb Callback) *int {
 	}
 	return v
 }
+
+// Result is the non-error result type for the cross-package always-safe
+// error-return cases below (see issue #365).
+type Result struct {
+	V int
+}
+
+type resultError struct{}
+
+func (*resultError) Error() string {
+	return "error"
+}
+
+// NewNonNilResult always returns a non-nil result, including on the path
+// where it also returns a non-nil error.
+func NewNonNilResult(i int) (*Result, error) {
+	result := &Result{}
+	if i > 0 {
+		return result, &resultError{}
+	}
+	return result, nil
+}
+
+// NewNonNilResultWithUnknownError always returns a non-nil result, including
+// on the path where the returned error's nilability is unknown.
+func NewNonNilResultWithUnknownError(i int, err error) (*Result, error) {
+	result := &Result{}
+	if i > 0 {
+		return result, err
+	}
+	return result, nil
+}
+
+// NewPossiblyNilResult is the control case: it can return a nil result
+// together with a non-nil error, so unguarded downstream uses must still be
+// reported.
+func NewPossiblyNilResult(i int) (*Result, error) {
+	if i > 0 {
+		return nil, &resultError{}
+	}
+	return &Result{}, nil
+}
+
+// NewNonNilResultNamedReturn is the named-return form of NewNonNilResult.
+func NewNonNilResultNamedReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	if i > 0 {
+		err = &resultError{}
+	}
+	return
+}
+
+// Factory provides the method form of NewNonNilResult.
+type Factory struct{}
+
+// NewNonNilResult always returns a non-nil result, including on the path
+// where it also returns a non-nil error.
+func (Factory) NewNonNilResult(i int) (*Result, error) {
+	result := &Result{}
+	if i > 0 {
+		return result, &resultError{}
+	}
+	return result, nil
+}
+
+// NewNonNilAndPossiblyNilResults always returns a non-nil first result, but
+// its second result can be nil when an error is returned. The always-safe
+// conclusion must apply per result site, not to the whole function.
+func NewNonNilAndPossiblyNilResults(i int) (*Result, *Result, error) {
+	if i > 0 {
+		return &Result{}, nil, &resultError{}
+	}
+	return &Result{}, &Result{}, nil
+}
+
+// NewResultWithOk is the boolean-return counterpart. The second return has a
+// non-constant ok value, so handleBooleanReturns does not create an
+// always-safe tracking trigger for the nil result returned there. The
+// always-safe conclusion must therefore not be propagated for ok-returning
+// functions: downstream dereferences must still be reported.
+func NewResultWithOk(i int) (*Result, bool) {
+	if i > 0 {
+		return &Result{}, true
+	}
+	ok := i == 0
+	return nil, ok
+}

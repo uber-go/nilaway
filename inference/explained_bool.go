@@ -27,6 +27,8 @@ import (
 // - <Val>BecauseShallowConstraint: Applied to site X when X was half of an assertion where the other half was fixed as a definite site of nil production or nonnil consumption
 // - <Val>BecauseDeepConstraint: Applied to site X when X was half of an assertion where the other half was fixed, but through a deeper chain of assertions
 // - <Val>BecauseAnnotation: Applied to site X when a syntactic annotation was discovered on X
+// - FalseBecauseAlwaysSafeErrorReturn: Applied to a result site of an error-returning function
+// when every tracked return of that result is definitely nonnil
 type ExplainedBool interface {
 	fmt.Stringer
 
@@ -233,5 +235,41 @@ func (FalseBecauseAnnotation) TriggerReprs() (fmt.Stringer, fmt.Stringer) {
 // DeeperReason returns another ExplainedBool that marks the deeper reason of this constraint.
 // It is only nonnil for deep constraints.
 func (f FalseBecauseAnnotation) DeeperReason() ExplainedBool {
+	return nil
+}
+
+// FalseBecauseAlwaysSafeErrorReturn is used as the label for a result site of an
+// error-returning function when all tracked values returned at that site are definitely
+// nonnil, including values returned together with a non-nil error. Unlike a nonnil label
+// imposed by a consumer, this label records a property of the function's returns, so it is
+// safe to propagate across package boundaries and use it to drop guard-missing triggers in
+// downstream packages. It is deliberately restricted to error-returning functions:
+// handleErrorReturns creates an always-safe tracking trigger for every return statement,
+// whereas handleBooleanReturns only does so for returns with a compile-time constant ok
+// value, so the tracked returns of an ok-returning function may not cover a nil return
+// paired with a non-constant ok value.
+type FalseBecauseAlwaysSafeErrorReturn struct {
+	ExplainedFalse
+	ReturnPos token.Position
+}
+
+func (FalseBecauseAlwaysSafeErrorReturn) String() string {
+	return "NONNIL because all values returned at this site of an error-returning function are NONNIL"
+}
+
+// Position is the position of underlying site.
+func (f FalseBecauseAlwaysSafeErrorReturn) Position() token.Position {
+	return f.ReturnPos
+}
+
+// TriggerReprs simply returns nil, nil since this constraint is the result of the
+// always-safe return analysis rather than a single trigger.
+func (FalseBecauseAlwaysSafeErrorReturn) TriggerReprs() (fmt.Stringer, fmt.Stringer) {
+	return nil, nil
+}
+
+// DeeperReason returns another ExplainedBool that marks the deeper reason of this constraint.
+// It is only nonnil for deep constraints.
+func (f FalseBecauseAlwaysSafeErrorReturn) DeeperReason() ExplainedBool {
 	return nil
 }

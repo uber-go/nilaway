@@ -37,3 +37,51 @@ func foo() {
 
 	_ = *upstream.EntryPoint(&dummyCallback{}) // error should be reported here
 }
+
+// Issue #365: the result is non-nil on every return path, including the
+// path that also returns an error, so ignoring the error and dereferencing
+// the result in another package must not be reported.
+func testAlwaysNonNilResultWithErrorFromOtherPackage() {
+	x, _ := upstream.NewNonNilResult(1)
+	print(x.V)
+}
+
+func testAlwaysNonNilResultWithUnknownErrorFromOtherPackage(err error) {
+	x, _ := upstream.NewNonNilResultWithUnknownError(1, err)
+	print(x.V)
+}
+
+func testAlwaysNonNilNamedReturnResultWithErrorFromOtherPackage() {
+	x, _ := upstream.NewNonNilResultNamedReturn(1)
+	print(x.V)
+}
+
+func testAlwaysNonNilMethodResultWithErrorFromOtherPackage() {
+	x, _ := upstream.Factory{}.NewNonNilResult(1)
+	print(x.V)
+}
+
+func testAlwaysSafeConclusionIsPerResultSite() {
+	x, y, _ := upstream.NewNonNilAndPossiblyNilResults(1)
+	print(x.V)
+	print(y.V) //want "result 1 of `NewNonNilAndPossiblyNilResults\\(\\)` lacking guarding"
+}
+
+// Control case: the result can be nil when an error is returned, so the
+// unguarded dereference must still be reported.
+func testPossiblyNilResultWithErrorFromOtherPackage() {
+	x, _ := upstream.NewPossiblyNilResult(1)
+	print(x.V) //want "result 0 of `NewPossiblyNilResult\\(\\)` lacking guarding"
+}
+
+// Boolean-return regression case: NewResultWithOk can return (nil, true)
+// because its ok value is not a compile-time constant on that path, so this
+// dereference must still be reported even though ok was checked. Propagating
+// an always-safe conclusion for ok-returning functions would hide it.
+func testPossiblyNilResultWithOkFromOtherPackage() {
+	x, ok := upstream.NewResultWithOk(0)
+	if !ok {
+		return
+	}
+	print(x.V) //want "literal `nil` returned from `NewResultWithOk\\(\\)`"
+}
