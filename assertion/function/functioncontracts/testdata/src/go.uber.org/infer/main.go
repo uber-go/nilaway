@@ -622,3 +622,36 @@ func deadPhi(x *int) *int {
 	}
 	return x
 }
+
+var guard *int
+
+// A pointer distinct from the nonnil phi input can itself be nonnil.
+func unequalPhi(x *int) *int {
+	if guard == nil {
+		return x
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	p := nilOrNonnilIntPointer()
+	if p != y && p != nil {
+		return nil
+	}
+	return x
+}
+
+// Two nonnil pointers can differ even when one comes from a phi.
+func unequalKnownPhi(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	if y != new(int) && repeat {
+		return nil
+	}
+	return x
+}

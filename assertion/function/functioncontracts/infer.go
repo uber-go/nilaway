@@ -130,7 +130,7 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 	x, y := binOp.X, binOp.Y
 	xnil, ynil := table.nilnessOf(x), table.nilnessOf(y)
 	if xnil == unknown {
-		x, y = y, x
+		y = x
 		xnil, ynil = ynil, xnil
 	}
 
@@ -145,12 +145,6 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 	case succ == neSucc && xnil == isnil:
 		// Only inequality with nil proves the other operand is nonnil.
 		lTable.expandNilness(y, isnonnil)
-	}
-
-	// inferContracts skips empty tables. Keep the operand's existing nilness
-	// so a reachable comparison with no new facts still reaches the return.
-	if len(table) == 0 && len(lTable) == 0 {
-		lTable[x] = xnil
 	}
 	return lTable, true
 }

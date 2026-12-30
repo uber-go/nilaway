@@ -168,7 +168,6 @@ func TestInfer(t *testing.T) {
 func TestAddNilnessTableWithUnknown(t *testing.T) {
 	t.Parallel()
 
-	// A comparison can leave an explicit unknown in an otherwise empty table.
 	// A missing key also reads as unknown, but the two paths are distinct.
 	x, y := new(ssa.Parameter), new(ssa.Parameter)
 	tables := nilnessTableSet{{x: unknown}}
