@@ -70,10 +70,11 @@ type RichCheckEffect interface {
 //
 // For proper invalidation, each stored return of a function is treated as a separate effect
 type FuncErrRet struct {
-	root  *RootAssertionNode // an associated root node
-	err   TrackableExpr      // the `error`-typed return of the function
-	ret   TrackableExpr      // the return value of the function
-	guard guard.Nonce        // the guard to be applied on a matching check
+	root     *RootAssertionNode // an associated root node
+	err      TrackableExpr      // the `error`-typed return of the function
+	errIdent *ast.Ident         // nil for fields and other non-identifier assignments
+	ret      TrackableExpr      // the return value of the function
+	guard    guard.Nonce        // the guard to be applied on a matching check
 }
 
 func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
@@ -538,6 +539,7 @@ func NodeTriggersFuncErrRet(rootNode *RootAssertionNode, nonceGenerator *guard.N
 	}
 
 	errExpr := lhs[n-1]
+	errIdent, _ := ast.Unparen(errExpr).(*ast.Ident)
 	errExprParsed := parseExpr(rootNode, errExpr)
 
 	if errExprParsed == nil {
@@ -559,10 +561,11 @@ func NodeTriggersFuncErrRet(rootNode *RootAssertionNode, nonceGenerator *guard.N
 		// we've found a valid place that an error variable indicates the safety of
 		// nilability annotations on a return variable, so instantiate a new RichCheckEffect!
 		effects, someEffect = append(effects, &FuncErrRet{
-			root:  rootNode,
-			err:   errExprParsed,
-			ret:   lhsExprParsed,
-			guard: nonceGenerator.Next(lhsExpr),
+			root:     rootNode,
+			err:      errExprParsed,
+			errIdent: errIdent,
+			ret:      lhsExprParsed,
+			guard:    nonceGenerator.Next(lhsExpr),
 		}), true
 	}
 
@@ -913,13 +916,23 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 
 	effectReaches := weakPropagateRichChecks(graph, richCheckBlocks)
 
+	// A cycle must include an edge to an equal or lower block index.
+	// Skip the alias checks on graphs with only forward edges.
+	mayLoop := slices.ContainsFunc(graph.Blocks, func(b *cfg.Block) bool {
+		for _, succ := range b.Succs {
+			if succ.Index <= b.Index {
+				return true
+			}
+		}
+		return false
+	})
 	currBlocks := make([][]RichCheckEffect, n)
 	for block, effects := range richCheckBlocks {
 		for _, effect := range effects {
-			// An unchecked back edge must not discard a call's guard when no
-			// path from the call invalidates it. Start with all reachable
-			// blocks for error-result guards, then remove invalidated effects.
-			if _, ok := effect.(*FuncErrRet); ok {
+			// Start at all reachable blocks so an unchecked back edge does not
+			// discard the guard. Only do this when direct assignments cover
+			// every write to the error, since indirect resets bypass invalidation.
+			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.errIdent != nil && isUnaliasedLocalVar(f.root, f.errIdent) {
 				for i, reaches := range effectReaches[effect] {
 					if reaches {
 						currBlocks[i] = append(currBlocks[i], effect)
