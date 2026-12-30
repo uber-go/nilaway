@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/guard"
@@ -912,7 +913,23 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 
 	effectReaches := weakPropagateRichChecks(graph, richCheckBlocks)
 
-	currBlocks := richCheckBlocks
+	currBlocks := make([][]RichCheckEffect, n)
+	for block, effects := range richCheckBlocks {
+		for _, effect := range effects {
+			// An unchecked back edge must not discard a call's guard when no
+			// path from the call invalidates it. Start with all reachable
+			// blocks for error-result guards, then remove invalidated effects.
+			if _, ok := effect.(*FuncErrRet); ok {
+				for i, reaches := range effectReaches[effect] {
+					if reaches {
+						currBlocks[i] = append(currBlocks[i], effect)
+					}
+				}
+			} else {
+				currBlocks[block] = append(currBlocks[block], effect)
+			}
+		}
+	}
 	nextBlocks := make([][]RichCheckEffect, n)
 
 	preds := genPreds(graph)
@@ -1004,8 +1021,10 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 				}
 			}
 
-			nextBlocks[i] = mergeSlices(false, currBlocks[i], stripNoops(predRichCheckEffects))
-			if len(nextBlocks[i]) > len(currBlocks[i]) {
+			nextBlocks[i] = mergeSlices(false, richCheckBlocks[i], stripNoops(predRichCheckEffects))
+			if len(nextBlocks[i]) != len(currBlocks[i]) || slices.ContainsFunc(nextBlocks[i], func(effect RichCheckEffect) bool {
+				return !slices.Contains(currBlocks[i], effect)
+			}) {
 				done = false
 			}
 		}

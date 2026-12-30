@@ -58,6 +58,43 @@ func retPtrAndErr2(i int) (*int, error) {
 	return &i, retNilErr2()
 }
 
+func testLoopErrorGuard() int {
+	var value *int
+	var err error
+	sum := 0
+	for i := 0; i < 3; i++ {
+		switch i {
+		case 0:
+			value, err = retPtrAndErr2(0)
+		default:
+			value, err = retPtrAndErr2(1)
+		}
+		if err != nil {
+			return 0
+		}
+		sum += *value
+	}
+	return sum
+}
+
+func testLoopErrorGuardWithReassignment() int {
+	value := new(int)
+	var err error
+	sum := 0
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		} else {
+			err = nil
+		}
+		if err != nil {
+			continue
+		}
+		sum += *value //want "dereferenced"
+	}
+	return sum
+}
+
 // same as retPtrAndErr2 but with the return statements swapped. This is to check that the order of return statements
 // does not affect the error return analysis
 func retPtrAndErr3() (*int, error) {
