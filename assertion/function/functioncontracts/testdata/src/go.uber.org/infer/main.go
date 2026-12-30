@@ -425,9 +425,7 @@ func (s *SI2) recvAlwaysNil() *SI2 {
 
 var repeat bool
 
-// propagateNewState always returns x, so it must retain the nonnil -> nonnil
-// contract. The backedges make inference revisit a merge with a new state followed
-// by an existing state. That duplicate must not suppress propagation to successors.
+// The return phi always copies x, even on paths where its nilness is unknown.
 func propagateNewState(x *int) *int {
 	y := x
 	if repeat {
@@ -550,4 +548,60 @@ func loopKeepsNonNil(x *int) *int {
 		}
 		y = p
 	}
+}
+
+// Taking zero iterations leaves y unknown, even when x is nonnil.
+func loopFirstEntryUnknown(x *int) *int {
+	y := nilOrNonnilIntPointer()
+	for repeat {
+		if x == nil {
+			return nil
+		}
+		y = x
+	}
+	return y
+}
+
+// Skipping the branch also leaves y unknown at the merge.
+func branchFirstEntryUnknown(x *int) *int {
+	y := nilOrNonnilIntPointer()
+	if repeat {
+		if x == nil {
+			return nil
+		}
+		y = x
+	}
+	return y
+}
+
+// A new nil state followed by a duplicate nonnil state must reach the exit.
+func loopDuplicateState(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		if rand.Intn(2) == 0 {
+			y = nil
+			continue
+		}
+		y = x
+	}
+	return y
+}
+
+// Both inputs to the phi for y are nonnil. The unreachable branch must
+// not contribute an empty state at the nil return.
+func unreachableNilReturn(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	if y == nil && repeat {
+		return nil
+	}
+	return x
 }

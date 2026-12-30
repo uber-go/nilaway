@@ -64,6 +64,11 @@ func inferContracts(fn *ssa.Function) Contracts {
 		queue = queue[1:]
 
 		tables, seen := nilnessTableSetByBB[b]
+		if b == fn.Blocks[0] {
+			// The entry path is reachable even before we learn any facts.
+			// Keep it at merges alongside paths with known phi inputs.
+			tables = nilnessTableSet{emptyTable}
+		}
 		var isUpdated bool
 		for i, pred := range b.Preds {
 			predTables, visited := nilnessTableSetByBB[pred]
@@ -72,7 +77,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 			}
 			implicit := len(predTables) == 0
 			if implicit {
-				// Start with no known facts, e.g. after the entry block.
+				// A visited predecessor can have no states after branch pruning.
 				predTables = nilnessTableSet{emptyTable}
 			}
 			for _, table := range predTables {
@@ -85,16 +90,16 @@ func inferContracts(fn *ssa.Function) Contracts {
 					incoming = maps.Clone(table)
 					maps.Copy(incoming, learned)
 				}
-				next := incoming.enterBlock(b, i)
-				// Leave an initially empty path implicit, but propagate an
-				// existing state even if a back edge erased its last fact.
-				if implicit && len(next) == 0 {
-					continue
+				for _, next := range incoming.enterBlock(b, i, param) {
+					// Only propagate an empty state if the predecessor had a path.
+					if implicit && len(next) == 0 {
+						continue
+					}
+					var added bool
+					tables, added = add(tables, next)
+					// A later duplicate must not hide an earlier new table.
+					isUpdated = isUpdated || added
 				}
-				var added bool
-				tables, added = add(tables, next)
-				// A later duplicate must not hide an earlier new table.
-				isUpdated = isUpdated || added
 			}
 		}
 
@@ -488,8 +493,8 @@ func (t nilnessTable) expandNilness(val ssa.Value, nn nilness) {
 	}
 }
 
-// enterBlock computes the state on entry to b along b.Preds[predIndex].
-func (t nilnessTable) enterBlock(b *ssa.BasicBlock, predIndex int) nilnessTable {
+// enterBlock computes the states on entry to b along b.Preds[predIndex].
+func (t nilnessTable) enterBlock(b *ssa.BasicBlock, predIndex int, param *ssa.Parameter) nilnessTableSet {
 	next := make(nilnessTable, len(t))
 	for v, n := range t {
 		// Instructions in b produce fresh values on each loop iteration.
@@ -501,16 +506,31 @@ func (t nilnessTable) enterBlock(b *ssa.BasicBlock, predIndex int) nilnessTable 
 
 	// Phis execute in parallel. Read all operands from the incoming state,
 	// including any previous values of phis in this block.
+	var paramPhis []*ssa.Phi
 	for _, instr := range b.Instrs {
 		phi, ok := instr.(*ssa.Phi)
 		if !ok {
 			break
 		}
-		if n := t.nilnessOf(phi.Edges[predIndex]); n != unknown {
+		input := phi.Edges[predIndex]
+		if n := t.nilnessOf(input); n != unknown {
 			next[phi] = n
+		} else if input == param {
+			paramPhis = append(paramPhis, phi)
 		}
 	}
-	return next
+	if len(paramPhis) == 0 {
+		return nilnessTableSet{next}
+	}
+
+	// A phi that copies the parameter must have the same nilness as the
+	// parameter. Two independent unknowns would lose this relationship.
+	nilParam := maps.Clone(next)
+	next[param], nilParam[param] = isnonnil, isnil
+	for _, phi := range paramPhis {
+		next[phi], nilParam[phi] = isnonnil, isnil
+	}
+	return nilnessTableSet{next, nilParam}
 }
 
 // contains reports whether s already has a table with the same keys and values.
