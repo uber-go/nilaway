@@ -127,6 +127,9 @@ func TestInfer(t *testing.T) {
 		getFuncObj(pass, "twoCondsMerge"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
+		getFuncObj(pass, "returnEqualPtr"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
 		getFuncObj(pass, "unknownToUnknownButSameValue"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},

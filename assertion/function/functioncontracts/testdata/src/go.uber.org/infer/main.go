@@ -110,6 +110,68 @@ func unknownToNil(x *int) *int {
 	return nil
 }
 
+// Two nonnil pointers can be unequal.
+func rejectOtherPtr(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	if x != new(int) {
+		return nil
+	}
+	return x
+}
+
+// A pointer unequal to x can still be nonnil.
+func distinctFromUnknown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if x == p {
+		return x
+	}
+	if p != nil {
+		return nil
+	}
+	return x
+}
+
+// The same holds when the unknown pointer is the left operand.
+func distinctFromKnown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if p != x && p != nil {
+		return nil
+	}
+	return x
+}
+
+// Equality with a nonnil pointer still proves the other pointer is nonnil.
+func returnEqualPtr(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if p == x {
+		return p
+	}
+	return x
+}
+
+// The inequality can lead to a nil return even before any nilness is known.
+func compareBeforeNilCheck(x *int) *int {
+	if repeat {
+		if x != new(int) {
+			return nil
+		}
+	} else if x == nil {
+		return nil
+	}
+	return x
+}
+
 type S struct {
 	f *int
 }
