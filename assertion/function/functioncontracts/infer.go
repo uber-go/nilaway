@@ -17,6 +17,7 @@ package functioncontracts
 import (
 	"go/token"
 	"go/types"
+	"maps"
 
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/ssa"
@@ -549,17 +550,14 @@ func (t nilnessTable) copy() nilnessTable {
 	return cpt
 }
 
-// equals returns if two nilnessTableSet are equal.
-func (t nilnessTable) equals(other nilnessTable) bool {
-	if len(t) != len(other) {
-		return false
-	}
-	for k, v := range t {
-		if other[k] != v {
-			return false
+// contains reports whether s already has a table with the same keys and values.
+func (s nilnessTableSet) contains(t nilnessTable) bool {
+	for _, v := range s {
+		if maps.Equal(v, t) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // addAll adds all the entries from other to t.
@@ -574,11 +572,8 @@ func (t nilnessTable) addAll(other nilnessTable) {
 type nilnessTableSet []nilnessTable
 
 func add(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
-	// TODO: an efficient check for whether t is already in s.
-	for _, v := range s {
-		if v.equals(t) {
-			return s, false
-		}
+	if s.contains(t) {
+		return s, false
 	}
 	return append(s, t), true
 }
