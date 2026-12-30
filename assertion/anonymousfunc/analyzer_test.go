@@ -27,6 +27,7 @@ import (
 	"go.uber.org/nilaway/config"
 	"go.uber.org/nilaway/nilawaytest"
 	"go.uber.org/nilaway/util/analysishelper"
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 )
 
@@ -36,9 +37,8 @@ const _wantClosurePrefix = "expect_closure:"
 func TestAnalyzer(t *testing.T) {
 	t.Parallel()
 
-	// Intentionally give a nil pass variable to trigger a panic, but we should recover from it
-	// and convert it to an error via the result struct.
-	r, err := Analyzer.Run(nil /* pass */)
+	// A missing config result triggers a type assertion panic without a nil dereference.
+	r, err := Analyzer.Run(&analysis.Pass{})
 	require.NoError(t, err)
 	require.ErrorContains(t, r.(*analysishelper.Result[map[*ast.FuncLit]*FuncLitInfo]).Err, config.InternalPanicPrefix)
 }

@@ -45,9 +45,8 @@ const _wantFixpointPrefix = "expect_fixpoint:"
 func TestAnalyzer(t *testing.T) {
 	t.Parallel()
 
-	// Intentionally give a nil pass variable to trigger a panic, but we should recover from it
-	// and convert it to an error via the result struct.
-	r, err := Analyzer.Run(nil /* pass */)
+	// A missing config result triggers a type assertion panic without a nil dereference.
+	r, err := Analyzer.Run(&analysis.Pass{})
 	require.NoError(t, err)
 	require.ErrorContains(t, r.(*analysishelper.Result[[]annotation.FullTrigger]).Err, config.InternalPanicPrefix)
 }
@@ -123,17 +122,14 @@ func TestAnalyzeFuncPanic(t *testing.T) {
 	resultChan := make(chan functionResult)
 	var wg sync.WaitGroup
 
-	// Intentionally give bad input data to cause a panic. We should convert the panic to an error
-	// and send it back to the original channel.
+	pass := analysishelper.NewEnhancedPass(&analysis.Pass{})
+	decl := &ast.FuncDecl{Name: ast.NewIdent("f"), Type: &ast.FuncType{}, Body: &ast.BlockStmt{}}
+	funcContext := assertiontree.NewFunctionContext(pass, decl, nil, assertiontree.FunctionConfig{}, nil, nil, nil, nil, nil)
+
+	// A malformed statement makes ast.Walk panic without a hardware nil dereference.
+	decl.Body.List = []ast.Stmt{nil}
 	wg.Go(func() {
-		analyzeFunc(ctx,
-			analysishelper.NewEnhancedPass(&analysis.Pass{}), /* pass */
-			&ast.FuncDecl{},                 /* funcDecl */
-			assertiontree.FunctionContext{}, /* funcContext */
-			&cfg.CFG{},                      /* graph */
-			0,                               /* index */
-			resultChan,
-		)
+		analyzeFunc(ctx, pass, decl, funcContext, &cfg.CFG{}, 0, resultChan)
 	})
 	// Fire up another goroutine that waits for the work to be done and closes the result channel.
 	go func() {
@@ -143,7 +139,7 @@ func TestAnalyzeFuncPanic(t *testing.T) {
 
 	res := <-resultChan
 	require.Equal(t, res.index, 0)
-	require.ErrorContains(t, res.err, "panic")
+	require.ErrorContains(t, res.err, config.InternalPanicPrefix)
 }
 
 func TestBackpropFixpointConvergence(t *testing.T) {

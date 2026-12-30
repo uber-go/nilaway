@@ -17,6 +17,7 @@ package functioncontracts
 import (
 	"go/token"
 	"go/types"
+	"maps"
 
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/ssa"
@@ -175,51 +176,41 @@ func inferContracts(fn *ssa.Function) Contracts {
 	return deriveContracts(retInstrs, fn, nilnessTableSetByBB)
 }
 
-// learnNilness learns nilness for the block succ, extended from one nilnessTable table of its
-// predecessor pred. The function creates a new nilnessTable that stores **only newly learned**
-// nilness for succ block and a bool flag that indicates whether a conflict is seen when going to
-// succ block from pred block. If there is no a conflict, the bool flag is true, otherwise it is
-// false. Note, when the bool flag is false, the returned nilnessTable can be empty because we do
-// not learn nilness for al kinds of conditions. For now we support only what is supported in
-// the function branch.
+// learnNilness returns the nilness facts to add on the edge from pred to succ
+// and whether that edge is reachable given table.
 func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable) (nilnessTable, bool) {
 	lTable := nilnessTable{} // learned nilnessTable
 	eqSucc, neSucc, binOp := branch(pred)
-	// TODO: for now we learn nilness from only these two condition: ? == ? and ? != ?
 	if binOp == nil || eqSucc == nil || neSucc == nil {
 		// TODO: only binOp == nil is sufficient, but nilaway would not be happy with it.
 		return lTable, true
 	}
-	// TODO: each successor should learn a different nilness in terms of the variable
-	//  involved in the condition.
-	xnil := table.nilnessOf(binOp.X)
-	ynil := table.nilnessOf(binOp.Y)
 
-	// Both operands are known of nilness.
-	// Determine whether the branch is reachable.
-	if xnil != unknown && ynil != unknown {
-		if (xnil == ynil && succ == eqSucc) || (xnil != ynil && succ == neSucc) {
-			return lTable, true
-		}
-		// conflict
-		return lTable, false
+	// Put the known operand first if only one has known nilness.
+	x, y := binOp.X, binOp.Y
+	xnil, ynil := table.nilnessOf(x), table.nilnessOf(y)
+	if xnil == unknown {
+		x, y = y, x
+		xnil, ynil = ynil, xnil
 	}
 
-	// Only one operand is known of nilness.
-	if ynil == unknown {
-		// learn the nilness of Y
-		if succ == eqSucc {
-			lTable.expandNilness(binOp.Y, xnil)
-		} else {
-			lTable.expandNilness(binOp.Y, xnil.negate())
+	switch {
+	case ynil != unknown:
+		// Two nonnil values can differ. Only two nil values must be equal.
+		if (succ == eqSucc && xnil != ynil) || (succ == neSucc && xnil == isnil && ynil == isnil) {
+			return lTable, false
 		}
-	} else {
-		// learn the nilness of X
-		if succ == eqSucc {
-			lTable.expandNilness(binOp.X, ynil)
-		} else {
-			lTable.expandNilness(binOp.X, ynil.negate())
-		}
+	case succ == eqSucc && xnil != unknown:
+		lTable.expandNilness(y, xnil)
+	case succ == neSucc && xnil == isnil:
+		// Only inequality with nil proves the other operand is nonnil.
+		lTable.expandNilness(y, isnonnil)
+	}
+
+	// inferContracts skips empty tables. Keep the operand's existing nilness
+	// so a reachable comparison with no new facts still reaches the return.
+	if len(table) == 0 && len(lTable) == 0 {
+		lTable[x] = xnil
 	}
 	return lTable, true
 }
@@ -410,8 +401,6 @@ func isBuiltinAppendCall(v *ssa.Call) bool {
 
 type nilness int
 
-func (n nilness) negate() nilness { return -n }
-
 const (
 	isnonnil         = -1
 	unknown  nilness = 0
@@ -561,17 +550,14 @@ func (t nilnessTable) copy() nilnessTable {
 	return cpt
 }
 
-// equals returns if two nilnessTableSet are equal.
-func (t nilnessTable) equals(other nilnessTable) bool {
-	if len(t) != len(other) {
-		return false
-	}
-	for k, v := range t {
-		if other[k] != v {
-			return false
+// contains reports whether s already has a table with the same keys and values.
+func (s nilnessTableSet) contains(t nilnessTable) bool {
+	for _, v := range s {
+		if maps.Equal(v, t) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // addAll adds all the entries from other to t.
@@ -586,11 +572,8 @@ func (t nilnessTable) addAll(other nilnessTable) {
 type nilnessTableSet []nilnessTable
 
 func add(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
-	// TODO: an efficient check for whether t is already in s.
-	for _, v := range s {
-		if v.equals(t) {
-			return s, false
-		}
+	if s.contains(t) {
+		return s, false
 	}
 	return append(s, t), true
 }
