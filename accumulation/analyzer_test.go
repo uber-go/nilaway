@@ -88,15 +88,22 @@ func TestInternalPanicIsReportedInAnalyzedPackage(t *testing.T) {
 	require.Equal(t, "target/target.go", pass.Fset.Position(diagnostics[0].Pos).Filename)
 }
 
-func TestInternalPanicWithoutPass(t *testing.T) {
+func TestInternalPanicWithoutFiles(t *testing.T) {
 	t.Parallel()
 
-	r, err := Analyzer.Run(nil /* pass */)
+	// A missing config result triggers a type assertion panic without a nil dereference.
+	r, err := Analyzer.Run(&analysis.Pass{})
 	require.NoError(t, err)
 	diagnostics := r.([]analysis.Diagnostic)
 	require.Len(t, diagnostics, 1)
 	require.Contains(t, diagnostics[0].Message, config.InternalPanicPrefix)
 	require.Equal(t, token.Pos(1), diagnostics[0].Pos)
+}
+
+func TestInternalErrorPosWithoutPass(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, token.Pos(1), internalErrorPos(analysishelper.NewEnhancedPass(nil)))
 }
 
 func TestMain(m *testing.M) {
