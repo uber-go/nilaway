@@ -605,3 +605,20 @@ func unreachableNilReturn(x *int) *int {
 	}
 	return x
 }
+
+// Neither input to y can be nil. The phi for z must not revive the dead path.
+func deadPhi(x *int) *int {
+	y := new(int)
+	if repeat {
+		y = new(int)
+	}
+	if y == nil {
+		z := x
+		if repeat {
+			z = nilOrNonnilIntPointer()
+		}
+		print(z)
+		return nilOrNonnilIntPointer()
+	}
+	return x
+}

@@ -109,6 +109,9 @@ func TestInfer(t *testing.T) {
 	}
 
 	expected := Map{
+		getFuncObj(pass, "deadPhi"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
 		getFuncObj(pass, "unreachableNilReturn"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},

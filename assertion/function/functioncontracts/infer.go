@@ -71,16 +71,8 @@ func inferContracts(fn *ssa.Function) Contracts {
 		}
 		var isUpdated bool
 		for i, pred := range b.Preds {
-			predTables, visited := nilnessTableSetByBB[pred]
-			if !visited {
-				continue
-			}
-			implicit := len(predTables) == 0
-			if implicit {
-				// A visited predecessor can have no states after branch pruning.
-				predTables = nilnessTableSet{emptyTable}
-			}
-			for _, table := range predTables {
+			// Unvisited and unreachable predecessors have no states to transfer.
+			for _, table := range nilnessTableSetByBB[pred] {
 				learned, ok := learnNilness(b, pred, table)
 				if !ok {
 					continue
@@ -91,10 +83,6 @@ func inferContracts(fn *ssa.Function) Contracts {
 					maps.Copy(incoming, learned)
 				}
 				for _, next := range incoming.enterBlock(b, i, param) {
-					// Only propagate an empty state if the predecessor had a path.
-					if implicit && len(next) == 0 {
-						continue
-					}
 					var added bool
 					tables, added = add(tables, next)
 					// A later duplicate must not hide an earlier new table.
