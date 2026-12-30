@@ -467,3 +467,87 @@ func lateCounterexample(x *int) *int {
 	}
 	return y
 }
+
+// A back edge can change a previously nonnil value to nil or unknown.
+func loopOverwritesWithNil(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		y = nil
+	}
+	return y
+}
+
+func loopOverwritesWithUnknown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		y = nilOrNonnilIntPointer()
+	}
+	return y
+}
+
+// After one iteration b holds the old value of a (nil).
+func loopSwapPhi(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	var a *int
+	b := x
+	for repeat {
+		a, b = x, a
+	}
+	return b
+}
+
+// The call can return a nonnil pointer followed by nil.
+func loopStaleCallFact(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	var seen *int
+	for {
+		p := nilOrNonnilIntPointer()
+		if p == nil {
+			if seen != nil {
+				return nil
+			}
+			return x
+		}
+		seen = p
+	}
+}
+
+// Even if y is the only known value, losing its nilness must reach the return.
+func loopLosesOnlyFact(x *int) *int {
+	if repeat {
+		if x == nil {
+			return nil
+		}
+		return x
+	}
+	y := new(int)
+	for rand.Intn(2) == 0 {
+		y = nilOrNonnilIntPointer()
+	}
+	return y
+}
+
+// The back edge establishes that the value carried into y is nonnil.
+func loopKeepsNonNil(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for {
+		p := nilOrNonnilIntPointer()
+		if p == nil {
+			return y
+		}
+		y = p
+	}
+}
