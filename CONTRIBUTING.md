@@ -14,6 +14,20 @@ For big features, please open an issue so that we can agree on the direction, an
 
 Small pull requests for things like typos, bug fixes, etc. are always welcome.
 
+Automated review
+----------------
+
+We use CodeRabbit to review pull requests. Before maintainers do a full review, we expect
+you to address every CodeRabbit comment, including follow-ups. If you decide not to make
+a suggested change, explain why in the thread before resolving it.
+
+Using AI tools
+--------------
+
+If you use AI tools, we expect you to review and understand every change you submit.
+Be ready to explain your choices in your own words, answer questions, and discuss
+alternatives with maintainers during review.
+
 Filing issues
 -------------
 
