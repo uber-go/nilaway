@@ -82,6 +82,15 @@ func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
 }
 
 func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
+	// A declaration inside a loop resets the error even without an initializer.
+	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
+		errObject := f.root.ObjectOf(f.errIdent)
+		for _, name := range spec.Names {
+			if errObject != nil && f.root.ObjectOf(name) == errObject {
+				return true
+			}
+		}
+	}
 	return nodeAssignsOneWithoutOther(f.root, node, f.err, f.ret)
 }
 
@@ -694,6 +703,24 @@ func isUnaliasedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
 	return !aliased
 }
 
+// Range assignments happen before each loop body, but the CFG does not
+// repeat the assignment along the back edge.
+func isRangeAssignedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
+	object := rootNode.ObjectOf(ident)
+	for node := range ast.Preorder(rootNode.FuncDecl().Body) {
+		stmt, ok := node.(*ast.RangeStmt)
+		if !ok {
+			continue
+		}
+		for _, expr := range []ast.Expr{stmt.Key, stmt.Value} {
+			if id, ok := ast.Unparen(expr).(*ast.Ident); ok && rootNode.ObjectOf(id) == object {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // lenOffsetArg returns the argument `s` and the offset `k` if `expr` is `len(s)`, `len(s) + c` or
 // `len(s) - c` for an integer constant `c`, where `expr` equals `len(s) - k`, and nil otherwise.
 // Positive offsets (`k < 0`, e.g., `len(s) + 1`) are rejected: `len(s) + 1 > 0` holds even when `s`
@@ -930,9 +957,10 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 	for block, effects := range richCheckBlocks {
 		for _, effect := range effects {
 			// Start at all reachable blocks so an unchecked back edge does not
-			// discard the guard. Only do this when direct assignments cover
-			// every write to the error, since indirect resets bypass invalidation.
-			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.errIdent != nil && isUnaliasedLocalVar(f.root, f.errIdent) {
+			// discard the guard. Do this only when block invalidation sees every
+			// write to the error; indirect and range resets can bypass it.
+			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.errIdent != nil &&
+				isUnaliasedLocalVar(f.root, f.errIdent) && !isRangeAssignedLocalVar(f.root, f.errIdent) {
 				for i, reaches := range effectReaches[effect] {
 					if reaches {
 						currBlocks[i] = append(currBlocks[i], effect)

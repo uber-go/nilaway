@@ -95,6 +95,57 @@ func testLoopErrorGuardWithReassignment() int {
 	return sum
 }
 
+func testLoopErrorGuardWithDeclaration() int {
+	value := new(int)
+	for i := 0; i < 3; i++ {
+		var err error
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err != nil {
+			continue
+		}
+		_ = *value //want "dereferenced"
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithRangeValue() int {
+	value := new(int)
+	var i int
+	var err error
+	errs := []error{nil, nil}
+	for i, (err) = range errs {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err != nil {
+			continue
+		}
+		_ = *value //want "dereferenced"
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithRangeKey() int {
+	value := new(int)
+	var err error
+	var i int
+	errs := map[error]bool{nil: true}
+	for i = 0; i < 3; i++ {
+		for err = range errs {
+			if i == 0 {
+				value, err = retPtrAndErr2(i)
+			}
+			if err != nil {
+				continue
+			}
+			_ = *value //want "dereferenced"
+		}
+	}
+	return 0
+}
+
 func testLoopErrorGuardWithAlias() int {
 	value := new(int)
 	var err error
