@@ -74,6 +74,7 @@ type FuncErrRet struct {
 	err      TrackableExpr      // the `error`-typed return of the function
 	errIdent *ast.Ident         // nil for fields and other non-identifier assignments
 	ret      TrackableExpr      // the return value of the function
+	retIdent *ast.Ident         // nil for fields and other non-identifier assignments
 	guard    guard.Nonce        // the guard to be applied on a matching check
 }
 
@@ -82,11 +83,18 @@ func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
 }
 
 func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
-	// An independent write to either variable can break the pairing.
-	// For example, v = saved can restore the result of a failed call
-	// after err has been cleared by a later successful call.
+	// Restoring a saved result can pair a failed call with a newer error.
+	// A fresh producer such as new(T) cannot bring the old result back.
 	if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
-		return nodeAssignsAny(f.root, assign, f.err, f.ret)
+		for i, lhs := range assign.Lhs {
+			if exprMatchesTrackableExpr(f.root, lhs, f.err) {
+				return true
+			}
+			if exprMatchesTrackableExpr(f.root, lhs, f.ret) && parseExpr(f.root, assign.Rhs[i]) != nil {
+				return true
+			}
+		}
+		return false
 	}
 	// A declaration inside a loop resets the error even without an initializer.
 	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
@@ -575,11 +583,13 @@ func NodeTriggersFuncErrRet(rootNode *RootAssertionNode, nonceGenerator *guard.N
 
 		// we've found a valid place that an error variable indicates the safety of
 		// nilability annotations on a return variable, so instantiate a new RichCheckEffect!
+		retIdent, _ := ast.Unparen(lhsExpr).(*ast.Ident)
 		effects, someEffect = append(effects, &FuncErrRet{
 			root:     rootNode,
 			err:      errExprParsed,
 			errIdent: errIdent,
 			ret:      lhsExprParsed,
+			retIdent: retIdent,
 			guard:    nonceGenerator.Next(lhsExpr),
 		}), true
 	}
@@ -707,6 +717,17 @@ func isUnaliasedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
 		return !aliased
 	})
 	return !aliased
+}
+
+// Both sides must be plain locals. A field can be replaced through its
+// containing struct, and an alias can change a variable without a direct assignment.
+func (f *FuncErrRet) canSeedLoopGuard() bool {
+	for _, id := range []*ast.Ident{f.errIdent, f.retIdent} {
+		if id == nil || !isUnaliasedLocalVar(f.root, id) || hasImplicitLoopWrite(f.root, id) {
+			return false
+		}
+	}
+	return true
 }
 
 // The CFG does not repeat range assignments along the back edge, and
@@ -968,8 +989,7 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 			// Start at all reachable blocks so an unchecked back edge does not
 			// discard the guard. Do this only when block invalidation sees every
 			// write to the error. Indirect and implicit writes can bypass it.
-			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.errIdent != nil &&
-				isUnaliasedLocalVar(f.root, f.errIdent) && !hasImplicitLoopWrite(f.root, f.errIdent) {
+			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.canSeedLoopGuard() {
 				for i, reaches := range effectReaches[effect] {
 					if reaches {
 						currBlocks[i] = append(currBlocks[i], effect)

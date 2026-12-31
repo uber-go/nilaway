@@ -95,6 +95,54 @@ func testLoopErrorGuardWithReassignment() int {
 	return sum
 }
 
+func testReplacementKeepsGuard(replace bool) {
+	value, err := retPtrAndErr2(1)
+	if replace {
+		value = new(int)
+	}
+	if err == nil {
+		_ = *value
+	}
+}
+
+func testLoopResultField() {
+	type box struct{ p *int }
+	saved := box{new(int)}
+	var value box
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value.p, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value.p, err = retPtrAndErr2(i)
+			value = saved
+		}
+		if err == nil {
+			_ = *value.p //want "dereferenced"
+		}
+	}
+}
+
+func testLoopResultAlias() {
+	saved := new(int)
+	value := new(int)
+	alias := &value
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value, err = retPtrAndErr2(i)
+			*alias = saved
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
 func testLoopErrorGuardWithRestoredValue() {
 	saved := new(int)
 	var value *int
