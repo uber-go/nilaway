@@ -20,11 +20,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestNilSourceIDGrowsLinearlyWithChainDepth guards against quadratic memory
+// use when deduplicating nil sources. nilSourceID already visits every link.
+// Calling TrueBecauseDeepConstraint.String() at each link would recursively
+// render the rest of the chain, encoding B twice and C three times in A -> B -> C.
+// End-to-end tests would miss this because the diagnostics would stay the same.
 func TestNilSourceIDGrowsLinearlyWithChainDepth(t *testing.T) {
 	t.Parallel()
 
-	// Each identical link should add a fixed number of bytes. Rendering the
-	// entire chain at each link would make the ID grow quadratically.
+	// Each identical link should add exactly as many bytes as the first.
 	const depth = 500
 	var exp ExplainedBool = TrueBecauseAnnotation{}
 	base := len(nilSourceID(exp))
