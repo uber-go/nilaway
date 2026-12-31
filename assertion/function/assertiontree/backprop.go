@@ -92,7 +92,14 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 		rootNode.AddComputation(n.Call)
 	case *ast.IncDecStmt:
 		rootNode.AddComputation(n.X)
-
+		// `m[k]++` and `m[k]--` write the new value back to the index, so they consume
+		// the map operand the same way `m[k] += 1` does.
+		if consumer := exprAsConsumedByAssignment(rootNode, n.X); consumer != nil {
+			if err := addAssignmentToConsumer(n.X, n.X, rootNode.Pass(), consumer.Annotation); err != nil {
+				return err
+			}
+			rootNode.AddConsumption(consumer)
+		}
 	case *ast.SelectorExpr:
 		rootNode.AddComputation(n)
 	case *ast.BinaryExpr:

@@ -66,6 +66,27 @@ func testIndexWriteResult(i int) {
 	r[0] = &i //want "written to at an index"
 }
 
+func testIndexIncParam(m map[int]int, k int) {
+	m[k]++ //want "written to at an index"
+}
+
+func callTestIndexIncParam() {
+	testIndexIncParam(nil, 0)
+}
+
+func testIndexDecParam(m map[int]int, k int) {
+	m[k]-- //want "written to at an index"
+}
+
+func callTestIndexDecParam() {
+	testIndexDecParam(nil, 0)
+}
+
+func testIndexIncDecInitialized(m map[int]int, k int) {
+	m[k]++
+	m[k]--
+}
+
 // BELOW TESTS CHECK DEEP READS OF MAPS :: `m[k]` IS NIL WHEN THE STORED VALUE IS NIL OR THE KEY
 // IS MISSING.
 // Each function stores nil at key 0 and a nonnil value at key 1, then returns the reads: the read
