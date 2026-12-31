@@ -33,9 +33,9 @@ Added in v0.1.0
 
 #### `pretty-print`
 
-> Default `false`
+> Default `true` unless `NO_COLOR` is nonempty or `TERM` is `dumb`.
 
-A boolean flag indicating if NilAway should pretty print the errors (with ANSI color codes to highlight different components in the errors).
+Use ANSI colors to highlight parts of each diagnostic.
 
 Added in v0.1.0
 
@@ -109,29 +109,27 @@ Added in v0.1.0
 
 ### Standalone Checker
 
-Flags can be specified directly on the command line:
+For JSON output without ANSI color codes, replace `example.com/shop` with the module path from your `go.mod`:
 
+```sh
+nilaway -json -pretty-print=false -include-pkgs="example.com/shop" ./...
 ```
-nilaway -flag1 <VALUE> -flag2 <VALUE> ./...
+
+### go vet
+
+With `nilaway` on your `PATH`, run this from the root of a single Go module:
+
+```sh
+go vet -vettool="$(command -v nilaway)" -include-pkgs="$(go list -m)" ./...
 ```
+
+`go vet` can’t report a diagnostic in an imported package if NilAway only discovers
+the problem while analyzing the package that imports it.
 
 ### golangci-lint
 
-Flags can be specified in `.golangci.yaml` configuration file:
-
-```yaml
-linters-settings:
-  custom:
-    nilaway:
-      type: "module"
-      description: Static analysis tool to detect potential nil panics in Go code.
-      settings:
-        # Settings must be a "map from string to string" to mimic command line flags: the keys are
-        # flag names and the values are the values to the particular flags.
-        include-pkgs: "<YOUR_PACKAGE_PREFIXES>"
-# NilAway can be referred to as `nilaway` just like any other golangci-lint analyzers in other
-# parts of the configuration file.
-```
+Pass flags as string keys and values in `.golangci.yaml`. See the
+[golangci-lint guide](integrations/golangci-lint.md#configure-nilaway) for v2 and v1 examples.
 
 ### Bazel/nogo
 
