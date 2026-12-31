@@ -95,6 +95,24 @@ func testLoopErrorGuardWithReassignment() int {
 	return sum
 }
 
+func testLoopErrorGuardWithRestoredValue() {
+	saved := new(int)
+	var value *int
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value, err = retPtrAndErr2(i)
+			value = saved
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
 func testLoopErrorGuardWithParallelReset() {
 	value := new(int)
 	var err error

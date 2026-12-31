@@ -82,10 +82,11 @@ func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
 }
 
 func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
-	// Unlike a multi-result call, a parallel assignment can keep the
-	// old value but reset its error (for example, v, err = saved, nil).
+	// An independent write to either variable can break the pairing.
+	// For example, v = saved can restore the result of a failed call
+	// after err has been cleared by a later successful call.
 	if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
-		return nodeAssignsAny(f.root, assign, f.err)
+		return nodeAssignsAny(f.root, assign, f.err, f.ret)
 	}
 	// A declaration inside a loop resets the error even without an initializer.
 	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
