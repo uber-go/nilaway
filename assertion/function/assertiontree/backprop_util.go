@@ -453,11 +453,16 @@ func addAlwaysSafeBlockingTrigger(rootNode *RootAssertionNode, expr ast.Expr, re
 //     completes before execution continues in the enclosing function. Such a closure
 //     cannot overwrite a value that a later explicit return assigns to the named
 //     result, but it can overwrite the value a bare return (or an explicit return of
-//     a variable) would return, and the tracked value of that variable predates the
-//     closure, so those return paths must not be treated as always-safe either.
+//     a variable, or of any expression that reads the named result) would return, and
+//     the tracked value predates the closure, so those return paths must not be
+//     treated as always-safe either.
 type namedResultMutations struct {
 	afterReturn map[int]bool
 	synchronous map[int]bool
+	// byObject maps each named result object to its result index, so return
+	// expressions can be checked for reads of a mutated named result by
+	// object identity rather than by name.
+	byObject map[types.Object]int
 }
 
 // closureContext describes when the code being visited can run relative to the
@@ -565,14 +570,8 @@ func (v namedResultMutatedVisitor) walkFuncLit(lit *ast.FuncLit, bodyContext clo
 // funcLitOf returns the function literal an expression denotes, unwrapping
 // parentheses, or nil if the expression is not a function literal.
 func funcLitOf(expr ast.Expr) *ast.FuncLit {
-	for {
-		if paren, ok := expr.(*ast.ParenExpr); ok {
-			expr = paren.X
-			continue
-		}
-		lit, _ := expr.(*ast.FuncLit)
-		return lit
-	}
+	lit, _ := ast.Unparen(expr).(*ast.FuncLit)
+	return lit
 }
 
 func (v namedResultMutatedVisitor) markIfNamedResult(expr ast.Expr) {
@@ -594,7 +593,9 @@ func (v namedResultMutatedVisitor) markAfterReturn(expr ast.Expr) {
 }
 
 func (v namedResultMutatedVisitor) namedResultIndex(expr ast.Expr) (int, bool) {
-	ident, ok := expr.(*ast.Ident)
+	// Assignment targets and address operands may be parenthesized, as in
+	// (result) = nil or &(result).
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
 		return 0, false
 	}
@@ -633,6 +634,7 @@ func namedResultMutationsOf(rootNode *RootAssertionNode) namedResultMutations {
 	if len(byObject) == 0 {
 		return mutations
 	}
+	mutations.byObject = byObject
 	visitor := namedResultMutatedVisitor{
 		rootNode:  rootNode,
 		byObject:  byObject,
@@ -646,16 +648,37 @@ func namedResultMutationsOf(rootNode *RootAssertionNode) namedResultMutations {
 // a variable, whose tracked value may predate a synchronous closure that assigned
 // to a named result. A non-variable return expression is evaluated and assigned to
 // the named result after such a closure completes, so the closure cannot overwrite
-// the returned value.
+// the returned value, unless the expression itself reads a named result the closure
+// may have overwritten (see readsSynchronouslyMutatedNamedResult).
 func returnsVariable(expr ast.Expr) bool {
-	for {
-		if paren, ok := expr.(*ast.ParenExpr); ok {
-			expr = paren.X
-			continue
-		}
-		_, ok := expr.(*ast.Ident)
-		return ok
+	_, ok := ast.Unparen(expr).(*ast.Ident)
+	return ok
+}
+
+// readsSynchronouslyMutatedNamedResult reports whether a return expression reads
+// any named result that a synchronous closure may have overwritten, as in
+// return (*Result)(result), err after func() { result = nil }(). The conversion
+// is otherwise tracked as never-nil, even though it returns the nil value the
+// closure assigned. Identifiers are resolved by object identity, so a shadowed
+// variable with the same name does not count, and an independent fresh
+// allocation such as return (*Result)(&Result{}), err is not blocked.
+func readsSynchronouslyMutatedNamedResult(rootNode *RootAssertionNode, mutations namedResultMutations, expr ast.Expr) bool {
+	if len(mutations.synchronous) == 0 {
+		return false
 	}
+	reads := false
+	ast.Inspect(expr, func(node ast.Node) bool {
+		ident, ok := node.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if index, ok := mutations.byObject[rootNode.ObjectOf(ident)]; ok && mutations.synchronous[index] {
+			reads = true
+			return false
+		}
+		return true
+	})
+	return reads
 }
 
 // createReturnConsumersForAlwaysSafe creates return consumers for the non-return expressions in the return statement
@@ -674,15 +697,18 @@ func createReturnConsumersForAlwaysSafe(rootNode *RootAssertionNode, nonErrResul
 			}
 			continue
 		}
-		if mutations.afterReturn[i] || (mutations.synchronous[i] && returnsVariable(nonErrResults[i])) {
+		if mutations.afterReturn[i] || (mutations.synchronous[i] && returnsVariable(nonErrResults[i])) ||
+			readsSynchronouslyMutatedNamedResult(rootNode, mutations, nonErrResults[i]) {
 			// Code that may run after the return values are set (or a holder of the
 			// result's address) can overwrite this named result, so the value tracked
 			// here is only the pre-defer value and cannot support an always-safe
 			// conclusion. The same holds for a synchronous closure that assigns to
-			// the named result when this path returns a variable: the closure may
-			// have overwritten the value the tracking follows. A synchronous closure
-			// does not block a non-variable return expression, which is evaluated
-			// and assigned to the named result after the closure completes.
+			// a named result when this path returns a variable, or any expression
+			// that reads a named result the closure may have overwritten (for
+			// example a conversion of it): the closure may have overwritten the
+			// value the tracking follows. A synchronous closure does not block an
+			// independent non-variable return expression, which is evaluated and
+			// assigned to the named result after the closure completes.
 			if !typeshelper.TypeBarsNilness(rootNode.FuncObj().Signature().Results().At(i).Type()) {
 				addAlwaysSafeBlockingTrigger(rootNode, nonErrResults[i], i, retStmt, isNamedReturn,
 					&annotation.ProduceTriggerTautology{})

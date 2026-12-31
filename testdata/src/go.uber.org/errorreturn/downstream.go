@@ -162,3 +162,32 @@ func testGoClosureMutationFromOtherPackage() {
 	x, _ := upstream.NewResultWithGoClosureMutation(1)
 	print(x.V) //want "result 0 of `NewResultWithGoClosureMutation\\(\\)` lacking guarding"
 }
+
+// The deferred closure overwrites the named result through a parenthesized
+// assignment target, so this dereference must be reported.
+func testParenthesizedDeferredMutationFromOtherPackage() {
+	x, _ := upstream.NewResultWithParenthesizedDeferredMutation(1)
+	print(x.V) //want "result 0 of `NewResultWithParenthesizedDeferredMutation\\(\\)` lacking guarding"
+}
+
+// The deferred closure overwrites the named result through a pointer taken
+// with a parenthesized address operand, so this dereference must be
+// reported.
+func testParenthesizedAddressTakenResultFromOtherPackage() {
+	x, _ := upstream.NewResultWithParenthesizedAddressTakenResult(1)
+	print(x.V) //want "result 0 of `NewResultWithParenthesizedAddressTakenResult\\(\\)` lacking guarding"
+}
+
+// The synchronous closure nils the named result and the return expression
+// reads it through a conversion, so this dereference must be reported.
+func testSyncClosureMutationConvertedReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationConvertedReturn(1)
+	print(x.V) //want "result 0 of `NewResultWithSyncClosureMutationConvertedReturn\\(\\)` lacking guarding"
+}
+
+// The synchronous closure nils the named result, but the return expression
+// converts a fresh allocation, so ignoring the error must not be reported.
+func testSyncClosureMutationConvertedFreshReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationConvertedFreshReturn(1)
+	print(x.V)
+}

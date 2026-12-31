@@ -247,3 +247,51 @@ func NewResultWithGoClosureMutation(i int) (result *Result, err error) {
 	}
 	return &Result{}, nil
 }
+
+// NewResultWithParenthesizedDeferredMutation returns nil because the
+// deferred closure overwrites the named result through a parenthesized
+// assignment target after the return values are set.
+func NewResultWithParenthesizedDeferredMutation(i int) (result *Result, err error) {
+	result = &Result{}
+	defer func() { (result) = nil }()
+	if i > 0 {
+		return result, &resultError{}
+	}
+	return result, nil
+}
+
+// NewResultWithParenthesizedAddressTakenResult returns nil because the
+// deferred closure overwrites the named result through a pointer taken
+// with a parenthesized address operand.
+func NewResultWithParenthesizedAddressTakenResult(i int) (result *Result, err error) {
+	result = &Result{}
+	resultPtr := &(result)
+	defer func() { *resultPtr = nil }()
+	if i > 0 {
+		return result, &resultError{}
+	}
+	return result, nil
+}
+
+// NewResultWithSyncClosureMutationConvertedReturn returns nil: the
+// immediately invoked closure overwrites the named result, and the return
+// expression reads that result through a conversion.
+func NewResultWithSyncClosureMutationConvertedReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	func() { result = nil }()
+	if i > 0 {
+		return (*Result)(result), &resultError{}
+	}
+	return (*Result)(result), nil
+}
+
+// NewResultWithSyncClosureMutationConvertedFreshReturn always returns a
+// non-nil result: the synchronous closure overwrites the named result, but
+// the return expression converts a fresh allocation that does not read it.
+func NewResultWithSyncClosureMutationConvertedFreshReturn(i int) (result *Result, err error) {
+	func() { result = nil }()
+	if i > 0 {
+		return (*Result)(&Result{}), &resultError{}
+	}
+	return (*Result)(&Result{}), nil
+}
