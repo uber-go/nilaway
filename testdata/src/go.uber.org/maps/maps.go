@@ -1784,3 +1784,23 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+func testClearOuterEntryUnchangedOuterKey() {
+	m := map[string]map[string]*int{"x": {"xa": new(int), "xb": new(int)}}
+	outer, inner := "x", "a"
+	if m[outer][outer+inner] != nil {
+		clear(m[outer])
+		inner = "b"
+		print(*m[outer][outer+inner]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteOuterEntryUnchangedOuterKey() {
+	m := map[string]map[string]*int{"x": {"xa": new(int), "xb": new(int)}}
+	outer, inner := "x", "a"
+	if m[outer][outer+inner] != nil {
+		delete(m, outer)
+		inner = "b"
+		print(*m[outer][outer+inner]) //want "nilable value dereferenced"
+	}
+}
