@@ -82,6 +82,27 @@ func callTestIndexDecParam() {
 	testIndexDecParam(nil, 0)
 }
 
+func testIndexParenIncDecParam(m map[int]int, k int) {
+	(m[k])++ //want "written to at an index"
+}
+
+func callTestIndexParenIncDecParam() {
+	testIndexParenIncDecParam(nil, 0)
+}
+
+func testIndexParenDecParam(m map[int]int, k int) {
+	(m[k])-- //want "written to at an index"
+}
+
+func callTestIndexParenDecParam() {
+	testIndexParenDecParam(nil, 0)
+}
+
+func testIndexParenIncDecInitialized(m map[int]int, k int) {
+	(m[k])++
+	(m[k])--
+}
+
 func testIndexIncDecInitialized(m map[int]int, k int) {
 	m[k]++
 	m[k]--

@@ -93,9 +93,11 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	case *ast.IncDecStmt:
 		rootNode.AddComputation(n.X)
 		// `m[k]++` and `m[k]--` write the new value back to the index, so they consume
-		// the map operand the same way `m[k] += 1` does.
-		if consumer := exprAsConsumedByAssignment(rootNode, n.X); consumer != nil {
-			if err := addAssignmentToConsumer(n.X, n.X, rootNode.Pass(), consumer.Annotation); err != nil {
+		// the map operand the same way `m[k] += 1` does. An increment or decrement accepts a
+		// parenthesized expression as its operand, so unwrap it to also catch `(m[k])++`.
+		operand := ast.Unparen(n.X)
+		if consumer := exprAsConsumedByAssignment(rootNode, operand); consumer != nil {
+			if err := addAssignmentToConsumer(operand, operand, rootNode.Pass(), consumer.Annotation); err != nil {
 				return err
 			}
 			rootNode.AddConsumption(consumer)
