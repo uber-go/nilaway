@@ -170,12 +170,23 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 		}
 		entry := &ast.IndexExpr{X: call.Args[0], Lbrack: call.Lparen, Index: call.Args[1]}
 		path, _ := rootNode.ParseExprAsProducer(entry, false)
-		entryNode, whichChild := rootNode.lookupPath(path)
-		if entryNode == nil {
+		if len(path) < 2 {
 			return
 		}
-		if matchRemovedEntry(rootNode, entryNode, entry, entry) {
-			detachFromParent(entryNode, whichChild)
+		indexNode, ok := path[len(path)-1].(*indexAssertionNode)
+		if !ok {
+			return
+		}
+		mapPaths, mapExprs := rootNode.mapAliasPaths(path[:len(path)-1], call.Args[0])
+		for i, mapPath := range mapPaths {
+			entryNode, whichChild := rootNode.lookupPath(append(append(TrackableExpr{}, mapPath...), indexNode))
+			if entryNode == nil {
+				continue
+			}
+			aliasEntry := &ast.IndexExpr{X: mapExprs[i], Lbrack: call.Lparen, Index: indexNode.index}
+			if matchRemovedEntry(rootNode, entryNode, aliasEntry, aliasEntry) {
+				detachFromParent(entryNode, whichChild)
+			}
 		}
 	case typeshelper.BuiltinClear:
 		if len(call.Args) != 1 {
@@ -187,28 +198,70 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 			return
 		}
 		path, _ := rootNode.ParseExprAsProducer(mapExpr, false)
-		mapNode, _ := rootNode.lookupPath(path)
-		if mapNode == nil {
-			return
-		}
-		// Match every tracked index child of the map, keeping any other children (e.g. fields
-		// of a struct value stored in the map's parent path) and any index child that still
-		// has guard-matched consumers in place.
-		kept := make([]AssertionNode, 0, len(mapNode.Children()))
-		for _, child := range mapNode.Children() {
-			indexChild, isIndex := child.(*indexAssertionNode)
-			if !isIndex || !typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) {
+		mapPaths, mapExprs := rootNode.mapAliasPaths(path, mapExpr)
+		for i, mapPath := range mapPaths {
+			mapNode, _ := rootNode.lookupPath(mapPath)
+			if mapNode == nil {
+				continue
+			}
+			// Match every tracked index child of the map, keeping any other children (e.g. fields
+			// of a struct value stored in the map's parent path) and any index child that still
+			// has guard-matched consumers in place.
+			kept := make([]AssertionNode, 0, len(mapNode.Children()))
+			for _, child := range mapNode.Children() {
+				indexChild, isIndex := child.(*indexAssertionNode)
+				if !isIndex || !typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) {
+					kept = append(kept, child)
+					continue
+				}
+				if matchRemovedEntry(rootNode, child, indexChild.BuildExpr(mapExprs[i]), mapExprs[i]) {
+					child.SetParent(nil)
+					continue
+				}
 				kept = append(kept, child)
-				continue
 			}
-			if matchRemovedEntry(rootNode, child, indexChild.BuildExpr(mapExpr), mapExpr) {
-				child.SetParent(nil)
-				continue
-			}
-			kept = append(kept, child)
+			mapNode.SetChildren(kept)
 		}
-		mapNode.SetChildren(kept)
 	}
+}
+
+// mapAliasPaths returns the paths that a `delete`/`clear` on the map expression parsed as path
+// also affects: path itself, plus the same path with its root variable replaced by each variable
+// that denotes the same map (see mapAliases), paired with the corresponding map expression. The
+// original path comes first and is paired with mapExpr. Only paths rooted at a variable have
+// aliases; any other path is returned unchanged.
+func (r *RootAssertionNode) mapAliasPaths(path TrackableExpr, mapExpr ast.Expr) ([]TrackableExpr, []ast.Expr) {
+	if len(path) == 0 {
+		return nil, nil
+	}
+	root, ok := path[0].(*varAssertionNode)
+	if !ok {
+		return []TrackableExpr{path}, []ast.Expr{mapExpr}
+	}
+	aliases := r.functionContext.mapAliases(root.decl)
+	if len(aliases) < 2 {
+		return []TrackableExpr{path}, []ast.Expr{mapExpr}
+	}
+	paths := make([]TrackableExpr, 0, len(aliases))
+	exprs := make([]ast.Expr, 0, len(aliases))
+	// The original path comes first and keeps the original map expression.
+	paths = append(paths, path)
+	exprs = append(exprs, mapExpr)
+	for _, alias := range aliases {
+		if alias == root.decl {
+			continue
+		}
+		aliasPath := make(TrackableExpr, len(path))
+		copy(aliasPath, path)
+		aliasPath[0] = &varAssertionNode{decl: alias}
+		var aliasExpr ast.Expr = r.GetDeclaringIdent(alias)
+		for _, node := range path[1:] {
+			aliasExpr = node.BuildExpr(aliasExpr)
+		}
+		paths = append(paths, aliasPath)
+		exprs = append(exprs, aliasExpr)
+	}
+	return paths, exprs
 }
 
 // matchRemovedEntry matches the pending consumers in the subtree of node (the assertion node for

@@ -99,6 +99,9 @@ type FunctionContext struct {
 	// localVarsCache holds the result of localVars once it has been computed. It is a pointer so
 	// that every copy of this context shares the result.
 	localVarsCache *localVars
+
+	// mapAliasIndex caches the groups of variables that denote the same map (see mapAliases).
+	mapAliasIndex *mapAliasIndex
 }
 
 // FunctionConfig is meant to hold all the user set configuration for analyzing a function
@@ -146,6 +149,7 @@ func NewFunctionContext(
 		nilAssumptions:          newNilAssumptions(pass, decl, funcLit, nonceGenerator),
 		slicedOperands:          make(map[ast.Expr]*ast.SliceExpr),
 		localVarsCache:          &localVars{},
+		mapAliasIndex:           &mapAliasIndex{},
 	}
 }
 

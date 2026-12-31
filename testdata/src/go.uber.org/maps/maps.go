@@ -1784,3 +1784,145 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+// BELOW TESTS CHECK THAT `delete`/`clear` THROUGH AN ALIAS OF A MAP INVALIDATES A GUARD ON THE
+// SHARED ENTRIES (issue #633): `n := m` makes `n` and `m` refer to the same underlying map, so
+// removing an entry through `n` is a removal from `m` too. Each scenario uses its own local map
+// so that diagnostics are not deduplicated across scenarios.
+
+func testAliasedDeleteAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	if _, ok := m["x"]; ok {
+		delete(n, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testAliasedClearAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	if _, ok := m["x"]; ok {
+		clear(n)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testAliasedDeleteAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	if m["x"] != nil {
+		delete(n, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testAliasedClearAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	if m["x"] != nil {
+		clear(n)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testAliasedDeleteReadThroughAlias covers the mirror direction: the guard is read through the
+// alias and the removal goes through the original variable.
+func testAliasedDeleteReadThroughAlias() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	if _, ok := n["x"]; ok {
+		delete(m, "x")
+		print(*n["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testAliasedDeleteThroughChain covers a transitive alias.
+func testAliasedDeleteThroughChain() {
+	m := map[string]*int{"x": new(int)}
+	n := m
+	o := n
+	if _, ok := m["x"]; ok {
+		delete(o, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testAliasedParamDelete covers aliases of a map parameter.
+func testAliasedParamDelete(m map[string]*int) {
+	n := m
+	if _, ok := m["x"]; ok {
+		delete(n, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testAliasedDeleteClearSafeControls checks the removals through an alias that must stay quiet:
+// unrelated maps are unaffected, a reassigned alias no longer shares the map, a different key
+// removed does not drop the checked entry, and a check after the removal still guards.
+func testAliasedDeleteClearSafeControls() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	other := map[string]*int{"x": new(int)}
+	n := m
+	if _, ok := other["x"]; ok {
+		delete(n, "x")
+		print(*other["x"]) // safe: other is a different map
+	}
+
+	m2 := map[string]*int{"x": new(int)}
+	n2 := m2
+	if _, ok := m2["x"]; ok {
+		n2 = map[string]*int{"x": new(int)}
+		delete(n2, "x")
+		print(*m2["x"]) // safe: n2 was reassigned to a different map
+	}
+
+	m3 := map[string]*int{"x": new(int), "y": new(int)}
+	n3 := m3
+	if _, ok := m3["y"]; ok {
+		delete(n3, "x")
+		print(*m3["y"]) // safe: a different key was deleted
+	}
+
+	m4 := map[string]*int{"x": new(int)}
+	n4 := m4
+	delete(n4, "x")
+	if _, ok := m4["x"]; ok {
+		print(*m4["x"]) // safe: the check happens after the deletion
+	}
+	clear(n4)
+	if m4["x"] != nil {
+		print(*m4["x"]) // safe: the check happens after the clear
+	}
+}
+
+// testAliasedDeleteNested covers an alias of an outer map removed at a nested key.
+func testAliasedDeleteNested() {
+	m := map[string]map[string]*int{"x": {"a": new(int), "b": new(int)}}
+	n := m
+	if m["x"]["a"] != nil {
+		delete(n["x"], "a")
+		print(*m["x"]["a"]) //want "nilable value dereferenced"
+		print(*m["x"]["b"]) // safe: a different inner key was deleted
+	}
+}
+
+// testAliasedDeleteDeclaredInBlock covers an alias declared inside the guarded block.
+func testAliasedDeleteDeclaredInBlock() {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m["x"]; ok {
+		n := m
+		delete(n, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testAliasedDeleteParameterGuard covers the entry checked through a parameter alias chain.
+func testAliasedDeleteParameterGuard(m map[string]*int) {
+	n := m
+	if _, ok := n["x"]; ok {
+		delete(m, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+		print(*n["x"]) //want "nilable value dereferenced"
+	}
+}
