@@ -16,6 +16,7 @@ package functioncontracts
 
 import (
 	"go/types"
+	"hash/maphash"
 	"maps"
 
 	"golang.org/x/tools/go/ssa"
@@ -43,10 +44,20 @@ var nilnessStrings = []string{"non-nil", "unknown", "nil"}
 
 func (n nilness) String() string { return nilnessStrings[n+1] }
 
+var _nilnessTableSeed = maphash.MakeSeed()
+
+func entryHash(value ssa.Value, state nilness) uint64 {
+	return maphash.Comparable(_nilnessTableSeed, struct {
+		value ssa.Value
+		state nilness
+	}{value, state})
+}
+
 // nilnessTable maps SSA values to their nilness (including explicit unknown keys).
 // Once a table is added to a nilnessTableSet it must not be mutated.
 type nilnessTable struct {
 	entries map[ssa.Value]nilness
+	hash    uint64 // sum of entryHash(k, v) across entries
 }
 
 func (t nilnessTable) isEmpty() bool {
@@ -57,7 +68,7 @@ func (t nilnessTable) clone() nilnessTable {
 	if t.isEmpty() {
 		return nilnessTable{}
 	}
-	return nilnessTable{entries: maps.Clone(t.entries)}
+	return nilnessTable{entries: maps.Clone(t.entries), hash: t.hash}
 }
 
 // nilnessOf reports whether v is definitely nil, definitely not nil, or unknown given the nilness
@@ -151,11 +162,21 @@ func (t *nilnessTable) setEntry(value ssa.Value, state nilness) {
 	if t.entries == nil {
 		t.entries = make(map[ssa.Value]nilness)
 	}
+	if previous, existed := t.entries[value]; existed {
+		if previous == state {
+			return
+		}
+		t.hash -= entryHash(value, previous)
+	}
 	t.entries[value] = state
+	t.hash += entryHash(value, state)
 }
 
 func (t *nilnessTable) deleteEntry(value ssa.Value) {
-	delete(t.entries, value)
+	if previous, existed := t.entries[value]; existed {
+		t.hash -= entryHash(value, previous)
+		delete(t.entries, value)
+	}
 }
 
 // unwrap returns the inner value with identical nilness to value, or nil.
@@ -183,21 +204,68 @@ func (t *nilnessTable) setNilness(value ssa.Value, state nilness) {
 }
 
 func (t nilnessTable) equals(other nilnessTable) bool {
-	return maps.Equal(t.entries, other.entries)
+	return len(t.entries) == len(other.entries) &&
+		t.hash == other.hash &&
+		maps.Equal(t.entries, other.entries)
 }
+
+const (
+	_indexThreshold     = 8
+	_initialBucketCount = 32 // power of 2 >= 2 * (_indexThreshold + 1)
+)
 
 // nilnessTableSet is an append-only, ordered, deduplicated set of immutable nilnessTables.
 type nilnessTableSet struct {
-	tables []nilnessTable
+	tables  []nilnessTable
+	buckets []int32 // nil until more than _indexThreshold items are added; 0 = empty, >0 = 1-based index into tables
+}
+
+func (s *nilnessTableSet) rehash(bucketCount int) {
+	buckets := make([]int32, bucketCount)
+	for i := range s.tables {
+		buckets[findEmptySlot(buckets, s.tables[i].hash)] = int32(i + 1)
+	}
+	s.buckets = buckets
+}
+
+func findEmptySlot(buckets []int32, hash uint64) int {
+	mask := len(buckets) - 1
+	for slot := int(hash & uint64(mask)); ; slot = (slot + 1) & mask {
+		if buckets[slot] == 0 {
+			return slot
+		}
+	}
 }
 
 // add inserts t into s if an equal table is not already present, returning whether s changed.
 func (s *nilnessTableSet) add(t nilnessTable) bool {
-	for _, existing := range s.tables {
-		if existing.equals(t) {
+	if s.buckets == nil {
+		for _, existing := range s.tables {
+			if existing.equals(t) {
+				return false
+			}
+		}
+		s.tables = append(s.tables, t)
+		if len(s.tables) > _indexThreshold {
+			s.rehash(_initialBucketCount)
+		}
+		return true
+	}
+
+	mask := len(s.buckets) - 1
+	for slot := int(t.hash & uint64(mask)); ; slot = (slot + 1) & mask {
+		entry := s.buckets[slot]
+		if entry == 0 {
+			s.tables = append(s.tables, t)
+			if len(s.tables)*2 > len(s.buckets) {
+				s.rehash(len(s.buckets) * 2)
+			} else {
+				s.buckets[slot] = int32(len(s.tables))
+			}
+			return true
+		}
+		if s.tables[entry-1].equals(t) {
 			return false
 		}
 	}
-	s.tables = append(s.tables, t)
-	return true
 }
