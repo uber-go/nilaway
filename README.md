@@ -6,6 +6,12 @@
 <p align="center">Static analysis for nil panics in Go.</p>
 
 <p align="center">
+  <a href="https://codecov.io/gh/uber-go/nilaway"><img src="https://codecov.io/gh/uber-go/nilaway/branch/main/graph/badge.svg" alt="Coverage"></a>
+  <a href="https://github.com/uber-go/nilaway/actions/workflows/ci.yml"><img src="https://github.com/uber-go/nilaway/actions/workflows/ci.yml/badge.svg" alt="CI build status"></a>
+  <a href="https://app.codspeed.io/uber-go/nilaway?utm_source=badge"><img src="https://img.shields.io/endpoint?url=https://codspeed.io/badge.json" alt="CodSpeed"></a>
+</p>
+
+<p align="center">
   <a href="docs/index.md">Documentation</a> ·
   <a href="docs/configurations.md">Configuration</a> ·
   <a href="#contributing-and-support">Contributing</a>
@@ -94,8 +100,6 @@ You can also use [`nilaway.Analyzer`](https://pkg.go.dev/go.uber.org/nilaway#Ana
 
 ## Contributing and support
 
-[![Coverage](https://codecov.io/gh/uber-go/nilaway/branch/main/graph/badge.svg)](https://codecov.io/gh/uber-go/nilaway)
-[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/uber-go/nilaway?utm_source=badge)
 [![Slack](https://custom-icon-badges.demolab.com/badge/Slack-4A154B?logo=slack&logoColor=fff)][slack]
 
 We’d love your help. If you’re new to NilAway, take a look at our
