@@ -552,10 +552,7 @@ func Clone(v *node) *node {
 `},
 		{name: "AlwaysSafeErrorReturns", source: `package determinism
 
-// Several error-returning functions whose results are always non-nil, so
-// each result site gets an always-safe determination recorded for export.
-// Recording them in map iteration order would make the encoded package
-// facts differ between identical analyses.
+// Multiple always-safe sites: fact encoding must be order-stable.
 func AFirst() (*int, error)  { return new(int), nil }
 func BSecond() (*int, error) { return new(int), nil }
 func CThird() (*int, error)  { return new(int), nil }

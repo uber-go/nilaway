@@ -191,3 +191,9 @@ func testSyncClosureMutationConvertedFreshReturnFromOtherPackage() {
 	x, _ := upstream.NewResultWithSyncClosureMutationConvertedFreshReturn(1)
 	print(x.V)
 }
+
+// Fresh allocation containing the mutated named result: must not be reported.
+func testSyncClosureMutationFreshContainingReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationFreshContainingReturn(1)
+	print(x.V)
+}

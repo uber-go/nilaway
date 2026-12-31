@@ -156,17 +156,13 @@ func (e *Engine) ObserveAnnotations(pkgAnnotations *annotation.ObservedMap) {
 	})
 }
 
-// funcSiteTriggers collects the indices of the triggers matching a function return site,
-// along with whether the function owning the site is error-returning. The latter is needed
-// to restrict cross-package always-safe propagation to error-returning functions (see
-// FalseBecauseAlwaysSafeErrorReturn).
+// funcSiteTriggers: trigger indices for a return site + error-returning flag.
 type funcSiteTriggers struct {
 	indices        []int
 	isErrReturning bool
 }
 
-// isErrReturningRetSite reports whether the function owning the given return site is
-// error-returning, as defined by typeshelper.FuncIsErrReturning.
+// isErrReturningRetSite reports whether the site's function returns an error.
 func isErrReturningRetSite(key annotation.Key) bool {
 	switch k := key.(type) {
 	case *annotation.RetAnnotationKey:
@@ -210,8 +206,7 @@ func (e *Engine) mapGuardMissingAndReturnToFuncSite(triggers []annotation.FullTr
 	return mapSiteGuardMissing, mapSiteReturn
 }
 
-// allReturnTriggersNonNil reports whether at least one return trigger was tracked for a
-// site and every tracked return trigger is definitely non-nil.
+// allReturnTriggersNonNil: >=1 tracked return, all definitely non-nil.
 func allReturnTriggersNonNil(triggers []annotation.FullTrigger, indices []int) bool {
 	if len(indices) == 0 {
 		return false
@@ -243,33 +238,16 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 	for site, guardMissing := range mapSiteGuardMissing {
 		if returnTriggers, ok := mapSiteReturn[site]; ok &&
 			allReturnTriggersNonNil(pkgFullTriggers, returnTriggers.indices) {
-			// If all return triggers are non-nil, then we can safely delete all the guard-missing triggers
-			// for this function site.
 			for _, index := range guardMissing.indices {
 				triggersToBeDeleted[index] = true
 			}
 		}
 	}
 
-	// The guard-missing triggers for a call in another package are not present in this
-	// package, so the deletion above cannot help downstream packages: without recording
-	// the always-safe conclusion here, it is lost at the package boundary and downstream
-	// uses are reported as lacking guarding even when the result is non-nil on every
-	// return path (issue #365). Record the conclusion as a determined nonnil value for
-	// the return site so that it propagates through the inference facts.
-	//
-	// This recording is deliberately restricted to error-returning functions.
-	// handleErrorReturns creates an always-safe tracking trigger for every return
-	// statement, so "all tracked returns are non-nil" covers all returns. In contrast,
-	// handleBooleanReturns only tracks returns whose ok value is a compile-time
-	// constant; an ok-returning function can still return nil together with a
-	// non-constant ok value, and propagating an always-safe conclusion for it would
-	// drop genuine nil dereferences downstream.
-	// Record the conclusions in trigger order rather than map iteration order:
-	// InferredMap preserves insertion order when it exports and encodes facts, so
-	// ranging over the map directly would make the encoded package facts differ
-	// between identical analyses. Each site's first tracking-trigger index is
-	// distinct, so this order is total.
+	// Record always-safe conclusions as facts so they cross package
+	// boundaries. Error-returning only: every return is tracked there,
+	// unlike ok-returns (constant ok only). Trigger order keeps encoded
+	// facts deterministic.
 	returnSites := make([]primitiveSite, 0, len(mapSiteReturn))
 	for site := range mapSiteReturn {
 		returnSites = append(returnSites, site)
@@ -283,24 +261,14 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 			!allReturnTriggersNonNil(pkgFullTriggers, returnTriggers.indices) {
 			continue
 		}
-		// Do not override a site that is already determined to be nilable, e.g. by an
-		// explicit annotation or an upstream fact: that would manufacture an
-		// overconstraint conflict in this package instead of letting the downstream
-		// guard-missing trigger report conservatively.
+		// Don't override an already-determined site.
 		if val, ok := e.inferredMap.Load(site); ok {
 			if determined, ok := val.(*DeterminedVal); ok {
 				if determined.Bool.Val() {
 					continue
 				}
-				// The site is already determined non-nil. If that is only because of
-				// an explicit nonnil annotation, preserve the always-safe conclusion
-				// alongside it by relabeling the site: the two explanations agree on
-				// the value, so this changes no inference outcome, but downstream
-				// packages recognize the always-safe label (and only that label) as
-				// license to drop guard-missing triggers. Without the relabel, an
-				// annotated always-safe result would still be reported downstream
-				// whenever the error is ignored, because observeSiteExplanation
-				// keeps the first of two agreeing explanations.
+				// Relabel annotation-only nonnil: downstream only recognizes
+				// the always-safe label.
 				if _, isAnnotation := determined.Bool.(FalseBecauseAnnotation); isAnnotation {
 					e.inferredMap.StoreDetermined(site, FalseBecauseAlwaysSafeErrorReturn{ReturnPos: site.Position})
 				}
@@ -310,10 +278,8 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 		e.observeSiteExplanation(site, FalseBecauseAlwaysSafeErrorReturn{ReturnPos: site.Position})
 	}
 
-	// Symmetrically, delete guard-missing triggers in this package for return sites
-	// that an upstream package proved always non-nil in the sense above. The
-	// error-returning check is repeated here so that this deletion can never apply to
-	// an ok-returning function, even if such a fact were somehow imported.
+	// Delete guard-missing triggers for upstream always-safe sites
+	// (error-returning check repeated for imported facts).
 	for site, guardMissing := range mapSiteGuardMissing {
 		if !guardMissing.isErrReturning {
 			continue

@@ -37,7 +37,8 @@ func EntryPoint(cb Callback) *int {
 // Result is the non-error result type for the cross-package always-safe
 // error-return cases below (see issue #365).
 type Result struct {
-	V int
+	V    int
+	Next *Result
 }
 
 type resultError struct{}
@@ -294,4 +295,16 @@ func NewResultWithSyncClosureMutationConvertedFreshReturn(i int) (result *Result
 		return (*Result)(&Result{}), &resultError{}
 	}
 	return (*Result)(&Result{}), nil
+}
+
+// NewResultWithSyncClosureMutationFreshContainingReturn always returns a
+// non-nil result: the fresh allocation contains the mutated named result,
+// but only its Next field can be nil.
+func NewResultWithSyncClosureMutationFreshContainingReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	func() { result = nil }()
+	if i > 0 {
+		return &Result{Next: result}, &resultError{}
+	}
+	return &Result{Next: result}, nil
 }

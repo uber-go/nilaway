@@ -238,16 +238,10 @@ func (f FalseBecauseAnnotation) DeeperReason() ExplainedBool {
 	return nil
 }
 
-// FalseBecauseAlwaysSafeErrorReturn is used as the label for a result site of an
-// error-returning function when all tracked values returned at that site are definitely
-// nonnil, including values returned together with a non-nil error. Unlike a nonnil label
-// imposed by a consumer, this label records a property of the function's returns, so it is
-// safe to propagate across package boundaries and use it to drop guard-missing triggers in
-// downstream packages. It is deliberately restricted to error-returning functions:
-// handleErrorReturns creates an always-safe tracking trigger for every return statement,
-// whereas handleBooleanReturns only does so for returns with a compile-time constant ok
-// value, so the tracked returns of an ok-returning function may not cover a nil return
-// paired with a non-constant ok value.
+// FalseBecauseAlwaysSafeErrorReturn labels a result site whose tracked
+// returns are all nonnil. It records a property of the returns, so it
+// propagates across packages. Error-returning only: all returns are
+// tracked there, unlike ok-returns.
 type FalseBecauseAlwaysSafeErrorReturn struct {
 	ExplainedFalse
 	ReturnPos token.Position
@@ -262,8 +256,7 @@ func (f FalseBecauseAlwaysSafeErrorReturn) Position() token.Position {
 	return f.ReturnPos
 }
 
-// TriggerReprs simply returns nil, nil since this constraint is the result of the
-// always-safe return analysis rather than a single trigger.
+// TriggerReprs returns nil, nil: no single trigger explains this label.
 func (FalseBecauseAlwaysSafeErrorReturn) TriggerReprs() (fmt.Stringer, fmt.Stringer) {
 	return nil, nil
 }

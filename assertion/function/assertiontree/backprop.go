@@ -560,11 +560,7 @@ func backpropAcrossReturn(rootNode *RootAssertionNode, node *ast.ReturnStmt) err
 
 						// This is a duplicate trigger for tracking "always safe" paths. The analysis of these triggers
 						// will be processed at the inference stage.
-						// If code that may run after the return values are set can overwrite the
-						// named result at this index, the value produced here is only the pre-defer
-						// value, so track this path as potentially nil instead. A synchronous
-						// closure does not block this path: it completes before the call is
-						// evaluated and its results are assigned to the named results.
+						// Post-return mutation makes the produced value pre-defer only.
 						alwaysSafeProducer := trigger.Producer
 						if mutations.afterReturn[i] {
 							alwaysSafeProducer = &annotation.ProduceTrigger{
