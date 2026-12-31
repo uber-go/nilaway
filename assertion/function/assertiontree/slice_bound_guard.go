@@ -19,6 +19,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/util/analysishelper"
@@ -134,10 +135,12 @@ func (r *RootAssertionNode) dischargeBoundedSliceAccesses(slice, bound ast.Expr)
 		if access.Result != nil {
 			// The guards are those collected on the way from the slicing up to this check.
 			kept = append(kept, &annotation.ConsumeTrigger{
-				Annotation:   access.Result.Annotation.Copy(),
-				Expr:         access.Result.Expr,
-				Guards:       consumer.Guards.Copy(),
-				GuardMatched: consumer.GuardMatched,
+				Annotation:           access.Result.Annotation.Copy(),
+				Expr:                 access.Result.Expr,
+				Guards:               consumer.Guards.Copy(),
+				GuardMatched:         consumer.GuardMatched,
+				IsSliceWrite:         access.Result.IsSliceWrite,
+				ReassignedMapKeyVars: slices.Clone(access.Result.ReassignedMapKeyVars),
 			})
 		}
 	}
@@ -178,9 +181,10 @@ func (r *RootAssertionNode) addSliceResultConsumers(expr ast.Expr, consumers []*
 				ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{},
 				Result:                  consumer,
 			},
-			Expr:         sliceExpr.X,
-			Guards:       consumer.Guards.Copy(),
-			GuardMatched: consumer.GuardMatched,
+			Expr:                 sliceExpr.X,
+			Guards:               consumer.Guards.Copy(),
+			GuardMatched:         consumer.GuardMatched,
+			ReassignedMapKeyVars: slices.Clone(consumer.ReassignedMapKeyVars),
 		})
 	}
 }

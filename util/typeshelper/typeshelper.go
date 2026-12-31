@@ -53,6 +53,12 @@ var BuiltinAppend = types.Universe.Lookup("append")
 // BuiltinNew is the builtin "new" function object.
 var BuiltinNew = types.Universe.Lookup("new")
 
+// BuiltinDelete is the builtin "delete" function object.
+var BuiltinDelete = types.Universe.Lookup("delete")
+
+// BuiltinClear is the builtin "clear" function object.
+var BuiltinClear = types.Universe.Lookup("clear")
+
 // StaticCallTarget describes a statically resolved call. Origin identifies the declared function;
 // for a generic instantiation, it is the generic declaration. Signature describes this call's
 // parameter and result types after type arguments and method selection have been applied.
