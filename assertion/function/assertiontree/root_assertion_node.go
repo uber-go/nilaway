@@ -130,9 +130,12 @@ func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func)
 // slice or map type).
 func recvIsImplicitAddr(info *types.Info, call *ast.CallExpr, funcObj *types.Func) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
+	return ok && selectsViaImplicitAddr(info, sel, funcObj)
+}
+
+// selectsViaImplicitAddr is [recvIsImplicitAddr] for the selector `x.m` itself, which also covers
+// method values that are not called in place.
+func selectsViaImplicitAddr(info *types.Info, sel *ast.SelectorExpr, funcObj *types.Func) bool {
 	selection, ok := info.Selections[sel]
 	if !ok || selection.Kind() != types.MethodVal {
 		return false
@@ -1075,16 +1078,20 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 					if !typeshelper.IsDeeplyType[*types.Interface](r.Pass().TypesInfo.TypeOf(expr.X)) { // Check 4: invoking expression (caller) is of a non-interface type (e.g., struct or named)
 						allowNilable = true
 						// We are in the special case of supporting nilable receivers! Can be nilable depending on declaration annotation/inferred nilability.
-						r.AddConsumption(&annotation.ConsumeTrigger{
-							Annotation: &annotation.RecvPass{
-								TriggerIfNonNil: &annotation.TriggerIfNonNil{
-									Ann: &annotation.RecvAnnotationKey{
-										FuncDecl: funcObj,
-									},
-								}},
-							Expr:   expr.X,
-							Guards: guard.NoGuards(),
-						})
+						// If Go passes `&x` implicitly, the receiver is never nil, even if `x` is a
+						// nil slice or map, so `x` must not flow into the receiver site.
+						if !selectsViaImplicitAddr(r.Pass().TypesInfo, expr, funcObj) {
+							r.AddConsumption(&annotation.ConsumeTrigger{
+								Annotation: &annotation.RecvPass{
+									TriggerIfNonNil: &annotation.TriggerIfNonNil{
+										Ann: &annotation.RecvAnnotationKey{
+											FuncDecl: funcObj,
+										},
+									}},
+								Expr:   expr.X,
+								Guards: guard.NoGuards(),
+							})
+						}
 					}
 				} else { // Check 5: invoked method is out of scope
 					// We are setting an optimistic default here for methods out of scope, specifically to avoid
