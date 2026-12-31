@@ -169,3 +169,51 @@ func testNamedMap(i int) {
 		_ = *m["a"] //want "dereferenced"
 	}
 }
+
+// Calling a pointer method on an addressable value passes `&x` as the receiver, which is never
+// nil, even if `x` itself is a nil slice or map (issue #113).
+
+type myCollection []string
+
+func (c *myCollection) add(el string) {
+	*c = append(*c, el) //want "used as receiver" "used as receiver"
+}
+
+type myRegistry map[string]int
+
+func (r *myRegistry) set(k string) {
+	if *r == nil {
+		*r = myRegistry{}
+	}
+	(*r)[k] = 1
+}
+
+type holder struct {
+	items myCollection
+}
+
+func testPointerMethodOnNilValue(i int) {
+	switch i {
+	case 0:
+		var c myCollection
+		c.add("a")
+
+	case 1:
+		var r myRegistry
+		r.set("a")
+
+	case 2:
+		var h holder
+		h.items.add("a")
+
+	case 3:
+		var c myCollection
+		add := c.add
+		add("a")
+
+	case 4:
+		// A nil pointer to the collection is still a nil receiver.
+		var c *myCollection
+		c.add("a")
+	}
+}
