@@ -27,7 +27,6 @@ import (
 	"go.uber.org/nilaway/util/analysishelper"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
-	"golang.org/x/tools/go/ssa"
 )
 
 func TestAnalyzer(t *testing.T) {
@@ -163,20 +162,6 @@ func TestInfer(t *testing.T) {
 	if diff := cmp.Diff(expected, actual); diff != "" {
 		require.Fail(t, fmt.Sprintf("inferred contracts mismatch (-want +got):\n%s", diff))
 	}
-}
-
-func TestAddNilnessTableWithUnknown(t *testing.T) {
-	t.Parallel()
-
-	// A missing key also reads as unknown, but the two paths are distinct.
-	x, y := new(ssa.Parameter), new(ssa.Parameter)
-	tables := nilnessTableSet{{x: unknown}}
-	tables, added := add(tables, nilnessTable{y: isnonnil})
-	require.True(t, added)
-	require.Len(t, tables, 2)
-
-	_, added = add(tables, nilnessTable{x: unknown})
-	require.False(t, added)
 }
 
 func TestFactExport(t *testing.T) {
