@@ -58,113 +58,53 @@ func inferContracts(fn *ssa.Function) Contracts {
 
 	// Add the entry block to the queue.
 	// TODO: visit fn.Recover.
-	var queue []*ssa.BasicBlock
-	queue = append(queue, fn.Blocks[0])
-	seen := make([]bool, len(fn.Blocks)) // seen[i] means we have visited block i at least once.
-
-	// Visit every block in the queue.
+	queue := []*ssa.BasicBlock{fn.Blocks[0]}
 	for len(queue) > 0 {
 		b := queue[0]
 		queue = queue[1:]
 
-		// Create a nilnessTableSet for this block if it doesn't exist.
-		if _, ok := nilnessTableSetByBB[b]; !ok {
-			nilnessTableSetByBB[b] = newNilnessTableSet()
+		tables, seen := nilnessTableSetByBB[b]
+		if b == fn.Blocks[0] {
+			// The entry path is reachable even before we learn any facts.
+			// Keep it at merges alongside paths with known phi inputs.
+			tables = nilnessTableSet{emptyTable}
 		}
-
-		// Propagate nilnessTables from predecessors. Union every predecessor's nilnessTableSet
-		// into this block's nilnessTableSet.
-
-		// Map each predecessor to the nilnessTables propagated from it.
-		nilnessTablesUnderPred := make(map[*ssa.BasicBlock]nilnessTableSet)
-		for _, pred := range b.Preds {
-			var nilnessTableSetOfPred nilnessTableSet
-			if !seen[pred.Index] {
-				// Skip any predecessor that has not been visited yet.
-				continue
-			}
-			if r, ok := nilnessTableSetByBB[pred]; ok && len(r) != 0 {
-				nilnessTableSetOfPred = r
-			} else {
-				nilnessTableSetOfPred = newNilnessTableSet()
-				nilnessTableSetOfPred, _ = add(nilnessTableSetOfPred, nilnessTable{})
-			}
-			nilnessTableSetUnderThisPred := newNilnessTableSet()
-			for _, table := range nilnessTableSetOfPred {
-				// Copy all the existing values.
-				nTable := table.copy()
-				// Learn new nilness from the branch if any.
-				lTable, ok := learnNilness(b, pred, table)
-				if !ok {
-					// conflict found when extending this table, we should drop this table.
-					continue
-				}
-				nTable.addAll(lTable)
-				nilnessTableSetUnderThisPred, _ = add(nilnessTableSetUnderThisPred, nTable)
-			}
-			nilnessTablesUnderPred[pred] = nilnessTableSetUnderThisPred
-		}
-
-		// Transfer nilness inside the block
-		for _, instr := range b.Instrs {
-			switch instr := instr.(type) {
-			case *ssa.Phi:
-				for i, cand := range instr.Edges {
-					pred := b.Preds[i]
-					if _, ok := nilnessTablesUnderPred[pred]; !ok {
-						// There is no table set up for this predecessor because the predecessor is
-						// skipped in the previous for loop, since it is not visited yet. We skip
-						// it here as well.
-						continue
-					}
-					for _, table := range nilnessTablesUnderPred[pred] {
-						candNil := table.nilnessOf(cand)
-						if candNil == unknown {
-							// Do not save the nilness if it is unknown. There are two cases:
-							// 1. the phi value cannot have nil as a valid value, e.g. it is an
-							// int.
-							// 2. the phi value can have nil as a valid value, but we do not know
-							// the nilness of the value.
-							continue
-						}
-						// Append the nilness of the phi value and the related values' nilness
-						// expanded from the nilness of the phi value.
-						table.expandNilness(instr, candNil)
-					}
-				}
-				// TODO: function call, field addr, store, etc.
-			}
-		}
-
-		// Update nilnessTableSetByBB for this block.
 		var isUpdated bool
-		for _, pred := range b.Preds {
-			for _, table := range nilnessTablesUnderPred[pred] {
-				if len(table) == 0 {
+		for i, pred := range b.Preds {
+			// Unvisited and unreachable predecessors have no states to transfer.
+			for _, table := range nilnessTableSetByBB[pred] {
+				learned, ok := learnNilness(b, pred, table)
+				if !ok {
 					continue
 				}
-				// Only save the table if it is not empty.
-				var added bool
-				nilnessTableSetByBB[b], added = add(nilnessTableSetByBB[b], table)
-				// A later duplicate must not hide an earlier new table.
-				isUpdated = isUpdated || added
+				incoming := table
+				if len(learned) != 0 {
+					incoming = maps.Clone(table)
+					maps.Copy(incoming, learned)
+				}
+				for _, next := range incoming.enterBlock(b, i, param) {
+					var added bool
+					tables, added = add(tables, next)
+					// A later duplicate must not hide an earlier new table.
+					isUpdated = isUpdated || added
+				}
 			}
 		}
 
-		// No need to visit the successors if the nilness table set of this block is not updated.
-		if seen[b.Index] && !isUpdated {
+		// Visit successors on the first visit or when any predecessor added a state.
+		if seen && !isUpdated {
 			continue
 		}
-		seen[b.Index] = true
+		nilnessTableSetByBB[b] = tables
 
 		// Saved tables are never removed or modified. A counterexample at a return
 		// therefore cannot be repaired by propagating more states through the graph.
-		if blockHasContractCounterexample(b, param, nilnessTableSetByBB[b]) {
+		if blockHasContractCounterexample(b, param, tables) {
 			return nil
 		}
 
 		// TODO: nicely handle exponential explosion of tables.
-		if len(nilnessTableSetByBB[b]) >= _maxNumTablesPerBlock {
+		if len(tables) >= _maxNumTablesPerBlock {
 			// Too many tables, we should give up inferring contracts for this function.
 			return nil
 		}
@@ -190,7 +130,7 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 	x, y := binOp.X, binOp.Y
 	xnil, ynil := table.nilnessOf(x), table.nilnessOf(y)
 	if xnil == unknown {
-		x, y = y, x
+		y = x
 		xnil, ynil = ynil, xnil
 	}
 
@@ -205,12 +145,6 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 	case succ == neSucc && xnil == isnil:
 		// Only inequality with nil proves the other operand is nonnil.
 		lTable.expandNilness(y, isnonnil)
-	}
-
-	// inferContracts skips empty tables. Keep the operand's existing nilness
-	// so a reachable comparison with no new facts still reaches the return.
-	if len(table) == 0 && len(lTable) == 0 {
-		lTable[x] = xnil
 	}
 	return lTable, true
 }
@@ -541,13 +475,44 @@ func (t nilnessTable) expandNilness(val ssa.Value, nn nilness) {
 	}
 }
 
-// copy returns a copy of the nilnessTableSet.
-func (t nilnessTable) copy() nilnessTable {
-	cpt := make(nilnessTable)
-	for k, v := range t {
-		cpt[k] = v
+// enterBlock computes the states on entry to b along b.Preds[predIndex].
+func (t nilnessTable) enterBlock(b *ssa.BasicBlock, predIndex int, param *ssa.Parameter) nilnessTableSet {
+	next := make(nilnessTable, len(t))
+	for v, n := range t {
+		// Instructions in b produce fresh values on each loop iteration.
+		if instr, ok := v.(ssa.Instruction); ok && instr.Block() == b {
+			continue
+		}
+		next[v] = n
 	}
-	return cpt
+
+	// Phis execute in parallel. Read all operands from the incoming state,
+	// including any previous values of phis in this block.
+	var paramPhis []*ssa.Phi
+	for _, instr := range b.Instrs {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		input := phi.Edges[predIndex]
+		if n := t.nilnessOf(input); n != unknown {
+			next[phi] = n
+		} else if input == param {
+			paramPhis = append(paramPhis, phi)
+		}
+	}
+	if len(paramPhis) == 0 {
+		return nilnessTableSet{next}
+	}
+
+	// A phi that copies the parameter must have the same nilness as the
+	// parameter. Two independent unknowns would lose this relationship.
+	nilParam := maps.Clone(next)
+	next[param], nilParam[param] = isnonnil, isnil
+	for _, phi := range paramPhis {
+		next[phi], nilParam[phi] = isnonnil, isnil
+	}
+	return nilnessTableSet{next, nilParam}
 }
 
 // contains reports whether s already has a table with the same keys and values.
@@ -558,15 +523,6 @@ func (s nilnessTableSet) contains(t nilnessTable) bool {
 		}
 	}
 	return false
-}
-
-// addAll adds all the entries from other to t.
-func (t nilnessTable) addAll(other nilnessTable) {
-	for k, v := range other {
-		if r, ok := t[k]; !ok || r != v {
-			t[k] = v
-		}
-	}
 }
 
 type nilnessTableSet []nilnessTable

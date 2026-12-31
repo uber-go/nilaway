@@ -109,6 +109,15 @@ func TestInfer(t *testing.T) {
 	}
 
 	expected := Map{
+		getFuncObj(pass, "deadPhi"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
+		getFuncObj(pass, "unreachableNilReturn"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
+		getFuncObj(pass, "loopKeepsNonNil"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
 		getFuncObj(pass, "propagateNewState"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
@@ -159,7 +168,6 @@ func TestInfer(t *testing.T) {
 func TestAddNilnessTableWithUnknown(t *testing.T) {
 	t.Parallel()
 
-	// A comparison can leave an explicit unknown in an otherwise empty table.
 	// A missing key also reads as unknown, but the two paths are distinct.
 	x, y := new(ssa.Parameter), new(ssa.Parameter)
 	tables := nilnessTableSet{{x: unknown}}
