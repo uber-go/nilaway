@@ -82,6 +82,11 @@ func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
 }
 
 func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
+	// Unlike a multi-result call, a parallel assignment can keep the
+	// old value but reset its error (for example, v, err = saved, nil).
+	if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
+		return nodeAssignsAny(f.root, assign, f.err)
+	}
 	// A declaration inside a loop resets the error even without an initializer.
 	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
 		errObject := f.root.ObjectOf(f.errIdent)
@@ -703,18 +708,21 @@ func isUnaliasedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
 	return !aliased
 }
 
-// Range assignments happen before each loop body, but the CFG does not
-// repeat the assignment along the back edge.
-func isRangeAssignedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
+// The CFG does not repeat range assignments along the back edge, and
+// type switches introduce a separate implicit variable in each clause.
+func hasImplicitLoopWrite(rootNode *RootAssertionNode, ident *ast.Ident) bool {
 	object := rootNode.ObjectOf(ident)
 	for node := range ast.Preorder(rootNode.FuncDecl().Body) {
-		stmt, ok := node.(*ast.RangeStmt)
-		if !ok {
-			continue
-		}
-		for _, expr := range []ast.Expr{stmt.Key, stmt.Value} {
-			if id, ok := ast.Unparen(expr).(*ast.Ident); ok && rootNode.ObjectOf(id) == object {
+		switch n := node.(type) {
+		case *ast.CaseClause:
+			if object != nil && rootNode.Pass().TypesInfo.Implicits[n] == object {
 				return true
+			}
+		case *ast.RangeStmt:
+			for _, expr := range []ast.Expr{n.Key, n.Value} {
+				if id, ok := ast.Unparen(expr).(*ast.Ident); ok && rootNode.ObjectOf(id) == object {
+					return true
+				}
 			}
 		}
 	}
@@ -958,9 +966,9 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 		for _, effect := range effects {
 			// Start at all reachable blocks so an unchecked back edge does not
 			// discard the guard. Do this only when block invalidation sees every
-			// write to the error; indirect and range resets can bypass it.
+			// write to the error. Indirect and implicit writes can bypass it.
 			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.errIdent != nil &&
-				isUnaliasedLocalVar(f.root, f.errIdent) && !isRangeAssignedLocalVar(f.root, f.errIdent) {
+				isUnaliasedLocalVar(f.root, f.errIdent) && !hasImplicitLoopWrite(f.root, f.errIdent) {
 				for i, reaches := range effectReaches[effect] {
 					if reaches {
 						currBlocks[i] = append(currBlocks[i], effect)
