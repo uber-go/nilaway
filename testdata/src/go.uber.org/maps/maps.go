@@ -1784,3 +1784,36 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+func testDeleteKeyReassignedThroughPointer() {
+	k := "x"
+	p := &k
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		*p = "y"
+		print(*m[k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteFieldKeyReassignedThroughPointer() {
+	h := keyHolder{k: "x"}
+	ph := &h
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		ph.k = "y"
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteAddressTakenKeyNotWritten() {
+	k := "x"
+	p := &k
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		print(*p)
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
