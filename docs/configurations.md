@@ -115,6 +115,17 @@ For JSON output without ANSI color codes, replace `example.com/shop` with the mo
 nilaway -json -pretty-print=false -include-pkgs="example.com/shop" ./...
 ```
 
+### go vet
+
+With `nilaway` on your `PATH`, run this from the root of a single Go module:
+
+```sh
+go vet -vettool="$(command -v nilaway)" -include-pkgs="$(go list -m)" ./...
+```
+
+`go vet` can’t report a diagnostic in an imported package if NilAway only discovers
+the problem while analyzing the package that imports it.
+
 ### golangci-lint
 
 Pass flags as string keys and values in `.golangci.yaml`. See the

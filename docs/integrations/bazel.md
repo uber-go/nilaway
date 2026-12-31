@@ -38,6 +38,20 @@ For `rules_go` versions before 0.55.0, also add `"@org_uber_go_nilaway//config:g
 In `config.json`, pass flags such as `include-pkgs` to `nilaway_config` and suppressions to
 `nilaway`. See the [configuration example](../configurations.md#bazelnogo).
 
+## Register the nogo target
+
+If your target isn’t already registered, add it to the Go SDK configuration in your
+root `MODULE.bazel`. Reuse the existing `go_sdk` extension if you have one:
+
+```starlark
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.nogo(nogo = "//:my_nogo")
+```
+
+For legacy `WORKSPACE` projects, use
+[`go_register_nogo`](https://github.com/bazel-contrib/rules_go/blob/v0.63.0/go/nogo.rst#setup)
+with `nogo = "@//:my_nogo"` instead.
+
 ## Run the build
 
 A nogo error stops the build by default. Use `--keep_going` to continue building unaffected targets:

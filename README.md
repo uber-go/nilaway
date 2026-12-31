@@ -23,7 +23,7 @@ When it finds a potential panic, it shows where the `nil` came from and where it
 ## Quick start
 
 NilAway supports the [two most recent major Go releases](https://go.dev/doc/devel/release#policy).
-Run these commands in a POSIX shell from the root of a single Go module:
+From the root of a single Go module, run:
 
 ```sh
 go install go.uber.org/nilaway/cmd/nilaway@latest
@@ -32,17 +32,6 @@ nilaway -include-pkgs="$(go list -m)" ./...
 
 > [!TIP]
 > Without [`-include-pkgs`](docs/configurations.md#include-pkgs), NilAway also analyzes dependencies and the standard library.
-
-<details>
-<summary>Windows</summary>
-
-Replace `example.com/shop` with the module path from your `go.mod`:
-
-```powershell
-nilaway -include-pkgs="example.com/shop" ./...
-```
-
-</details>
 
 <details>
 <summary>Multi-module workspaces (<code>go.work</code>)</summary>
@@ -72,15 +61,14 @@ the report rather than relying on the exit code.
 
 ## What NilAway catches
 
-Go’s [nilness analyzer](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/nilness)
-checks one function at a time. NilAway also follows values from a function to its callers.
-
-For example, `users.Lookup` can return `nil`, but the `shop` package reads
-`users.Lookup(id).Name` without checking the result. NilAway points to both lines:
+When a user is missing, `users.Lookup` returns `nil`. In the `shop` package,
+`orderOwner` passes that result to `receipt`, which reads the user’s `Name`
+without checking for `nil`. NilAway traces the value through all three functions:
 
 ```text
 users/users.go:7:10: literal `nil` returned from `Lookup()` in position 0
-shop.go:14:21: result 0 of `Lookup()` accessed field `Name`
+shop.go:16:9: result 0 of `Lookup()` returned from `orderOwner()` in position 0
+shop.go:20:24: result 0 of `orderOwner()` accessed field `Name`
 ```
 
 [See the Go code](docs/examples.md) or [read how NilAway works](https://www.uber.com/blog/nilaway-practical-nil-panic-detection-for-go/).
@@ -91,8 +79,9 @@ shop.go:14:21: result 0 of `Lookup()` accessed field `Name`
 
 ## Integrations
 
-For large projects, we recommend [golangci-lint](docs/integrations/golangci-lint.md) or
-[Bazel (nogo)](docs/integrations/bazel.md). Both can reuse analysis results across builds.
+You can run NilAway with [`go vet`](docs/configurations.md#go-vet),
+[golangci-lint](docs/integrations/golangci-lint.md), or [Bazel (nogo)](docs/integrations/bazel.md).
+All three can reuse analysis results across builds, which helps on large projects.
 The standalone `nilaway` binary starts from scratch each time.
 
 You can also use [`nilaway.Analyzer`](https://pkg.go.dev/go.uber.org/nilaway#Analyzer) with your own

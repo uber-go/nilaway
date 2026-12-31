@@ -39,8 +39,14 @@ func name(found bool) string {
 	return user.Name
 }
 
-func greeting(id int) string {
-	return "Hello, " + users.Lookup(id).Name
+type Order struct{ UserID int }
+
+func orderOwner(order Order) *users.User {
+	return users.Lookup(order.UserID)
+}
+
+func receipt(order Order) string {
+	return "Order for " + orderOwner(order).Name
 }
 ```
 
@@ -59,12 +65,13 @@ Return early when `!found` or check `user != nil` before accessing `Name`.
 
 ## A nil result from another package
 
-`greeting(0)` calls `users.Lookup(0)`, which returns `nil`. NilAway connects the return
-statement in `users` to the field access in `shop`:
+When `order.UserID` is zero, `users.Lookup` returns `nil`. `orderOwner` returns that
+same pointer to `receipt`, where reading `Name` causes a panic:
 
 ```text
 users/users.go:7:10: literal `nil` returned from `Lookup()` in position 0
-shop.go:14:21: result 0 of `Lookup()` accessed field `Name`
+shop.go:16:9: result 0 of `Lookup()` returned from `orderOwner()` in position 0
+shop.go:20:24: result 0 of `orderOwner()` accessed field `Name`
 ```
 
-Save the result of `users.Lookup(id)` and handle the missing user before reading `Name`.
+In `receipt`, check whether `orderOwner(order)` returned `nil` before reading `Name`.
