@@ -1222,6 +1222,33 @@ func repanic(fail bool) (p *int, err error) {
 	return new(int), nil
 }
 
+func panicAgain() int { panic("again") }
+
+func repanicInAssignment(fail bool) (p *int, err error) {
+	defer func() {
+		if recover() != nil {
+			_ = panicAgain()
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
+func recoverWithShortCircuit(fail, retry bool) (p *int, err error) {
+	defer func() {
+		if recover() != nil {
+			_ = retry && panicAgain() > 0
+			err = errors.New("failed")
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
 // The panic happens before the deferred function is registered.
 func panicBeforeDefer(fail bool) (p *int, err error) {
 	if fail {
@@ -1264,4 +1291,10 @@ func testRecoveredResults() {
 
 	s, _ := panicBeforeDefer(false)
 	_ = *s
+
+	t, _ := repanicInAssignment(false)
+	_ = *t
+
+	u, _ := recoverWithShortCircuit(true, false)
+	_ = *u //want "result 0 of `recoverWithShortCircuit.*` lacking guarding"
 }

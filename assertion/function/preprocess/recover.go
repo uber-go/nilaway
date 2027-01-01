@@ -16,9 +16,11 @@ package preprocess
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
+	"golang.org/x/tools/go/analysis/passes/ctrlflow"
 	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -122,12 +124,51 @@ func (p *Preprocessor) recoveryAssignments(d *ast.DeferStmt) ([]ast.Node, bool) 
 	}
 
 	for _, stmt := range check.Body.List {
-		if _, ok := stmt.(*ast.AssignStmt); !ok {
+		if _, ok := stmt.(*ast.AssignStmt); !ok || p.callsNoReturn(stmt) {
 			return nil, false
 		}
 		assignments = append(assignments, stmt)
 	}
 	return assignments, true
+}
+
+// callsNoReturn checks for a call that must execute and cannot return.
+// The CFG builder only checks for termination in expression statements.
+func (p *Preprocessor) callsNoReturn(node ast.Node) bool {
+	cfgs := p.pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs)
+	var found bool
+	ast.Inspect(node, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch e := n.(type) {
+		case *ast.FuncLit:
+			return false // Creating a closure does not execute its body.
+		case *ast.BinaryExpr:
+			if e.Op == token.LAND || e.Op == token.LOR {
+				// Only inspect the right operand if it must be evaluated.
+				left := p.pass.TypesInfo.Types[e.X].Value
+				if left == nil || constant.BoolVal(left) != (e.Op == token.LAND) {
+					found = p.callsNoReturn(e.X)
+					return false
+				}
+			}
+		case *ast.CallExpr:
+			// These builtins never evaluate their operands, even for variable-sized types.
+			scope := types.Unsafe.Scope()
+			switch typeutil.Callee(p.pass.TypesInfo, e) {
+			case scope.Lookup("Sizeof"), scope.Lookup("Alignof"), scope.Lookup("Offsetof"):
+				return false
+			}
+			if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok {
+				found = cfgs.FuncLit(lit).NoReturn()
+			} else if fn := typeutil.StaticCallee(p.pass.TypesInfo, e); fn != nil {
+				found = cfgs.NoReturn(fn)
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func (p *Preprocessor) isBuiltinCall(expr ast.Expr, name string) bool {
