@@ -127,16 +127,51 @@ func (p *Preprocessor) closureBody(callee *ssa.Function, closure *ssa.MakeClosur
 	}
 	// A call on the right-hand side can undo an earlier assignment. Don't
 	// inline just p = new(int) if a nested call could set p back to nil.
-	if hasHiddenWrites(callee, closure, make(map[*ssa.Function]bool)) {
+	if hasHiddenWrites(callee, closure, false, make(map[*ssa.Function]bool)) {
 		return nil
 	}
 	return lit.Body
 }
 
-// hasHiddenWrites checks the assignment body and its directly called local
-// closures. Only the outer body's assignments are inlined. Each nested body
-// is checked once, even if several calls resolve to the same closure.
-func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checked map[*ssa.Function]bool) bool {
+// The escape check protects the captured locations themselves. It can't
+// tell whether a call changes a field or element read or assigned by the
+// closure. In that case we also need to check the bodies of static helpers.
+func needsHelperCheck(fn *ssa.Function) bool {
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			switch instr := instr.(type) {
+			case *ssa.UnOp:
+				if _, capture := instr.X.(*ssa.FreeVar); !capture && !localStorage(instr.X) {
+					return true // e.g. a field load after a call
+				}
+			case *ssa.Lookup, *ssa.Index, *ssa.Field:
+				return true
+			case *ssa.Store:
+				if _, capture := instr.Addr.(*ssa.FreeVar); !capture {
+					continue
+				}
+				// A fresh pointer to a scalar stays non-nil. A pointer
+				// returned by a helper could instead come from a field
+				// that an earlier call cleared.
+				t := instr.Val.Type().Underlying()
+				if ptr, ok := t.(*types.Pointer); ok && localStorage(instr.Val) {
+					t = ptr.Elem().Underlying()
+				}
+				if basic, ok := t.(*types.Basic); !ok || basic.Kind() == types.UnsafePointer {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Check nested closures for writes to captured variables. When there is also
+// reachable storage to protect, follow static helpers and their callees too.
+func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checkPointees bool, checked map[*ssa.Function]bool) bool {
+	if len(fn.Blocks) == 0 {
+		return true // No body available to check.
+	}
 	nested := outer == nil
 	hasCall := false
 	for _, block := range fn.Blocks {
@@ -148,19 +183,36 @@ func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checked map[*ssa.
 				if nested && !localStorage(instr.Addr) {
 					return true
 				}
-			case ssa.CallInstruction:
-				call := instr.Common()
-				if _, builtin := call.Value.(*ssa.Builtin); builtin {
+			case *ssa.MapUpdate:
+				if nested {
+					return true // The outer body can only initialize map literals.
+				}
+			case *ssa.Go, *ssa.Defer, *ssa.Send, *ssa.Select:
+				return true
+			case *ssa.Call:
+				call := &instr.Call
+				if builtin, ok := call.Value.(*ssa.Builtin); ok {
+					switch builtin.Name() {
+					case "clear", "copy", "delete", "close":
+						return true
+					case "append":
+						if nested || !supportedAppend(instr) {
+							return true
+						}
+					}
 					continue
+				}
+				if !nested && !hasCall {
+					checkPointees = needsHelperCheck(fn)
 				}
 				hasCall = true
 				target := call.StaticCallee()
 				if target == nil {
 					return true
 				}
-				if target.Parent() == fn && !checked[target] {
+				if (checkPointees || target.Parent() == fn) && !checked[target] {
 					checked[target] = true
-					if hasHiddenWrites(target, nil, checked) {
+					if hasHiddenWrites(target, nil, checkPointees, checked) {
 						return true
 					}
 				}
@@ -178,6 +230,33 @@ func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checked map[*ssa.
 		}
 	}
 	return false
+}
+
+// The ordinary assignment analysis models s = append(s, ...). Even this
+// form can overwrite elements of another slice assigned in the same body,
+// e.g. t = s[:0] followed by t = append(t, nil).
+func supportedAppend(call *ssa.Call) bool {
+	src, ok := call.Call.Args[0].(*ssa.UnOp)
+	if !ok || src.Op != token.MUL || len(*call.Referrers()) != 1 {
+		return false
+	}
+	store, ok := (*call.Referrers())[0].(*ssa.Store)
+	if !ok || store.Addr != src.X {
+		return false
+	}
+	for _, other := range call.Parent().FreeVars {
+		if other == src.X {
+			continue
+		}
+		for _, ref := range *other.Referrers() {
+			if write, ok := ref.(*ssa.Store); ok && write.Addr == other {
+				if _, scalar := write.Val.Type().Underlying().(*types.Basic); !scalar {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // A field or array element can belong to a local composite literal, or

@@ -594,6 +594,101 @@ func testNestedClosureFieldWrite() {
 	_ = n
 }
 
+func testClosureWithMutatingBuiltins() {
+	var s, t []*int
+	var n int
+	func() {
+		s = []*int{new(int)}
+		n = func() int { clear(s); return 0 }()
+	}()
+	_ = *s[0] //want "sliced into"
+
+	func() {
+		t = []*int{new(int)}
+		n = copy(t, []*int{nil})
+	}()
+	_ = *t[0] //want "sliced into"
+	_ = n
+}
+
+func (s *S) resetField() int {
+	s.f = nil
+	return 0
+}
+
+func resetField(s *S) int { return s.resetField() }
+func readField(s *S) *int { return s.f }
+
+func testClosureWithHelperCalls() {
+	var p, q *S
+	var f *int
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = resetField(p)
+	}()
+	_ = *p.f //want "accessed field"
+
+	func() {
+		q = &S{f: new(int)}
+		f = readField(q)
+	}()
+	_ = *q.f
+	_ = *f
+
+	// The field can also be read back through a second helper.
+	var result *int
+	s := &S{f: new(int)}
+	func() {
+		n = resetField(s)
+		result = readField(s)
+	}()
+	_ = *result //want "dereferenced"
+	_ = n
+}
+
+func testClosureWithSliceReads() {
+	var s []*int
+	var n int
+	func() {
+		s = append(s, new(int))
+		n = func() int { return len(s) }()
+	}()
+	_ = *s[0]
+	_ = n
+}
+
+// A different slice header can still refer to the same backing array.
+func testClosureWithAliasedAppend() {
+	var s, t []*int
+	func() {
+		s = []*int{new(int)}
+		t = s[:0]
+		t = append(t, nil)
+	}()
+	_ = *s[0] //want "sliced into"
+}
+
+type callbackHolder[F ~func()] struct{ cb F }
+
+func invokeHeld[F ~func()](h callbackHolder[F]) int { return invokeFunc(h.cb) }
+
+func invokeFunc[F ~func()](cb F) int {
+	cb()
+	return 0
+}
+
+func testClosureWithGenericCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeHeld(callbackHolder[func()]{func() { p = nil }})
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
 func testNestedClosureLocalArray() {
 	var p *int
 	var n int
