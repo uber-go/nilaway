@@ -102,6 +102,9 @@ func (p *Preprocessor) CFG(graph *cfg.CFG, funcDecl *ast.FuncDecl) *cfg.CFG {
 	// TODO: remove this once anonymous function support handles it naturally.
 	p.inlineTemplComponentFuncLit(graph, funcDecl)
 
+	// This must run last, since the nodes it appends to the graph are already preprocessed.
+	p.inlineRecoveringDefer(graph, funcDecl)
+
 	return graph
 }
 
