@@ -44,12 +44,8 @@ func testRecover(fail bool) {
 	if p, err := recoverEarlyReturn(fail); err == nil {
 		print(*p)
 	}
-	if p, err := recoverTypeSwitch(fail); err == nil {
-		print(*p)
-	}
-	if p, err := recoverErrorOnly(fail); err == nil {
-		print(*p) //want "returned from `recoverErrorOnly.*` via named return `p`"
-	}
+	p2, _ := recoverEarlyReturn(fail)
+	print(*p2) //want "result 0 of `recoverEarlyReturn.*` lacking guarding"
 }
 
 func recoverSetsErr(fail bool) (p *int, err error) {
@@ -128,10 +124,8 @@ func recoverNilParam(x *int, fail bool) (p *int) {
 func recoverAssignedToVar(fail bool) (p *int, err error) {
 	defer func() {
 		r := recover()
-		if nil != r && r != "" {
+		if nil != r {
 			err = errors.New("failed")
-		} else {
-			err = errors.New("empty")
 		}
 	}()
 	if fail {
@@ -154,35 +148,6 @@ func recoverEarlyReturn(fail bool) (p *int, err error) {
 	return new(int), nil
 }
 
-func recoverTypeSwitch(fail bool) (p *int, err error) {
-	defer func() {
-		switch r := recover().(type) {
-		case nil:
-		case error:
-			err = &myErr{}
-		default:
-			panic(r)
-		}
-	}()
-	if fail {
-		panic("failed")
-	}
-	return new(int), nil
-}
-
-func recoverErrorOnly(fail bool) (p *int, err error) {
-	defer func() {
-		// The panic value is not an error here, so `err` stays nil.
-		if _, ok := recover().(error); ok {
-			err = errors.New("failed")
-		}
-	}()
-	if fail {
-		panic("failed")
-	}
-	return new(int), nil
-}
-
 // The panics below do not return to the caller, or do so in a way that we do not model.
 func testNoRecover(fail bool, mu *sync.Mutex) {
 	print(*noRecover(fail))
@@ -193,6 +158,21 @@ func testNoRecover(fail bool, mu *sync.Mutex) {
 	if p, err := recoverConditional(fail); err == nil {
 		print(*p)
 	}
+	if p, err := recoverTypeSwitch(fail); err == nil {
+		print(*p)
+	}
+	if p, err := recoverErrorOnly(fail); err == nil {
+		print(*p)
+	}
+	print(*recoverComparesValue(fail))
+	print(*recoverChecksOtherVar(fail))
+	print(*recoverPanicsInLiteral(fail))
+	print(*recoverPanicsInAssignment(fail))
+	print(*recoverShortCircuit(fail))
+	print(*recoverReassigned(fail))
+	print(*recoverInGoroutine(fail))
+	print(*recoverNestedDefer(fail))
+	print(*recoverTwice(fail))
 	print(*recoverOtherDeferSetsResult(fail))
 	print(*recoverShadowed(fail))
 	print(*recoverWithUnlock(fail, mu)) //want "returned from `recoverWithUnlock.*` via named return `p`"
@@ -257,6 +237,150 @@ func recoverConditional(fail bool) (p *int, err error) {
 		panic("failed")
 	}
 	return new(int), nil
+}
+
+// The function literals below branch on a condition that we cannot evaluate.
+func recoverTypeSwitch(fail bool) (p *int, err error) {
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+		case error:
+			err = &myErr{}
+		default:
+			panic(r)
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
+func recoverErrorOnly(fail bool) (p *int, err error) {
+	defer func() {
+		if _, ok := recover().(error); ok {
+			err = errors.New("failed")
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
+func recoverComparesValue(fail bool) (p *int) {
+	defer func() {
+		if recover() != "failed" {
+			p = nil
+		}
+	}()
+	p = new(int)
+	if fail {
+		panic("failed")
+	}
+	return p
+}
+
+func recoverChecksOtherVar(fail bool) (p *int) {
+	var err error
+	defer func() {
+		if r := recover(); err != nil {
+			print(r)
+			p = nil
+		}
+	}()
+	p = new(int)
+	if fail {
+		panic("failed")
+	}
+	return p
+}
+
+func recoverPanicsInLiteral(fail bool) (p *int) {
+	defer func() {
+		if r := recover(); r != nil {
+			_ = func() int { panic(r) }()
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func alwaysPanics() int { panic("failed") }
+
+func recoverPanicsInAssignment(fail bool) (p *int) {
+	defer func() {
+		if recover() != nil {
+			_ = alwaysPanics()
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func recoverShortCircuit(fail bool) (p *int) {
+	defer func() {
+		recovered := dummy && recover() != nil
+		if recovered {
+			p = new(int)
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func recoverReassigned(fail bool) (p *int) {
+	defer func() {
+		r := recover()
+		r = nil
+		if r == nil {
+			p = new(int)
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+// The call in the new goroutine does not recover from this panic.
+func recoverInGoroutine(fail bool) (p *int) {
+	defer func() { go recover() }()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func recoverNestedDefer(fail bool) (p *int) {
+	defer func() {
+		defer func() { p = new(int) }()
+		recover()
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+// The second call returns nil, since the first one already recovered from the panic.
+func recoverTwice(fail bool) (p *int) {
+	defer func() {
+		recover()
+		if recover() == nil {
+			p = new(int)
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
 }
 
 func recoverOtherDeferSetsResult(fail bool) (p *int) {

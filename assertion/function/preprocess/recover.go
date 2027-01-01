@@ -24,6 +24,7 @@ import (
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
 	"golang.org/x/tools/go/cfg"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // inlineRecoveringDefer models the return of a function whose panic is recovered by a deferred
@@ -38,14 +39,14 @@ import (
 //	    panic("failed")
 //	}
 //
-// The CFG has no edge out of a `panic` call, so we append the CFG of the function literal to the
-// graph and link the panicking blocks to it. The return statements of the function literal are
-// replaced with bare returns, since the function then returns the current values of its named
-// results. The edges taken only if there was no panic (e.g., `recover() == nil`) are removed.
+// The CFG has no edge out of a `panic` call, so we append the nodes that the function literal
+// executes after the panic, followed by a bare return, since the function then returns the current
+// values of its named results.
 //
 // We only handle explicit calls to `panic`: almost any other statement may panic too, and
 // modeling all of them would lead to many false positives. For the same reason, we skip functions
-// where we cannot tell the values of the results after the recovery (see recoveringDefer).
+// where we cannot tell the values of the results after the recovery (see recoveringDefer and
+// recoveryNodes).
 func (p *Preprocessor) inlineRecoveringDefer(graph *cfg.CFG, funcDecl *ast.FuncDecl) {
 	results := p.namedResults(funcDecl)
 	if len(results) == 0 {
@@ -55,46 +56,68 @@ func (p *Preprocessor) inlineRecoveringDefer(graph *cfg.CFG, funcDecl *ast.FuncD
 	if deferStmt == nil || funcLit == nil {
 		return
 	}
-
-	// Find the panics that can only happen after the function literal is deferred.
-	beforeDefer := reachableWithout(graph, func(b *cfg.Block) bool {
-		return slices.Contains(b.Nodes, ast.Node(deferStmt))
-	})
-	var panicBlocks []*cfg.Block
-	for _, block := range graph.Blocks {
-		if block.Live && !beforeDefer[block] && p.endsWithPanic(block) {
-			panicBlocks = append(panicBlocks, block)
-		}
-	}
-	if len(panicBlocks) == 0 {
+	nodes := p.recoveryNodes(funcLit)
+	if len(nodes) == 0 {
 		return
 	}
 
+	// Only the panics that happen after the function literal is deferred are recovered.
+	beforeDefer := reachableWithout(graph, deferStmt)
+	for _, block := range graph.Blocks {
+		if block.Live && !beforeDefer[block] && p.endsWithPanic(block) {
+			block.Nodes = append(block.Nodes, nodes...)
+		}
+	}
+}
+
+// recoveryNodes returns the nodes that the deferred function literal executes after a panic, with
+// its return replaced by a bare return of the enclosing function. It returns nil if the function
+// literal does not recover from the panic or panics again, or if we cannot tell what it executes:
+//   - it branches on anything other than whether `recover` returned nil,
+//   - it calls `recover` more than once, or as part of a larger expression, or
+//   - it defers other calls.
+func (p *Preprocessor) recoveryNodes(funcLit *ast.FuncLit) []ast.Node {
 	cfgs := p.pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs)
-	// The function literal has no results, so this does not inline any deferred function again.
-	deferred := p.CFG(cfgs.FuncLit(funcLit), &ast.FuncDecl{Name: funcDecl.Name, Type: funcLit.Type, Body: funcLit.Body})
+	// Preprocess the CFG to have the nil checks in the canonical `x == nil` form.
+	graph := p.CFG(cfgs.FuncLit(funcLit), &ast.FuncDecl{Name: ast.NewIdent("_"), Type: funcLit.Type, Body: funcLit.Body})
 
-	// The panic continues if the function literal returns without calling `recover`.
-	withoutRecover := reachableWithout(deferred, func(b *cfg.Block) bool {
-		return slices.ContainsFunc(b.Nodes, p.callsRecover)
-	})
-	for block := range withoutRecover {
-		if block.Return() != nil {
-			return
+	var nodes []ast.Node
+	recovers := false
+	visited := make(map[*cfg.Block]bool)
+	for block := graph.Blocks[0]; !visited[block]; {
+		visited[block] = true
+		for _, node := range block.Nodes {
+			if _, ok := node.(*ast.DeferStmt); ok || p.callsNoReturn(node) {
+				return nil
+			}
+			if p.callsRecover(node) {
+				if recovers || !p.usesRecoverDirectly(node) {
+					return nil
+				}
+				recovers = true
+			}
 		}
-	}
+		nodes = append(nodes, block.Nodes...)
 
-	p.removeNoPanicEdges(deferred)
-	for _, block := range deferred.Blocks {
 		if ret := block.Return(); ret != nil {
-			block.Nodes[len(block.Nodes)-1] = &ast.ReturnStmt{Return: ret.Return}
+			if !recovers {
+				return nil
+			}
+			nodes[len(nodes)-1] = &ast.ReturnStmt{Return: ret.Return}
+			return nodes
 		}
-		block.Index = int32(len(graph.Blocks))
-		graph.Blocks = append(graph.Blocks, block)
+
+		switch {
+		case len(block.Succs) == 1:
+			block = block.Succs[0]
+		case len(block.Succs) == 2 && p.endsWithRecoverNilCheck(block):
+			// `recover` never returns nil after a panic, so the false branch is taken.
+			block = block.Succs[1]
+		default:
+			return nil
+		}
 	}
-	for _, block := range panicBlocks {
-		block.Succs = []*cfg.Block{deferred.Blocks[0]}
-	}
+	return nil
 }
 
 // namedResults returns the objects of the named results of the function, or nil if the function
@@ -187,60 +210,83 @@ func (p *Preprocessor) callsRecover(node ast.Node) bool {
 	return found
 }
 
+// callsNoReturn returns true if the node contains a call to a function that never returns. The CFG
+// only ends a block at such a call if it is a statement by itself, e.g., not for `_ = f()`.
+func (p *Preprocessor) callsNoReturn(node ast.Node) bool {
+	cfgs := p.pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs)
+	found := false
+	ast.Inspect(node, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if lit, ok := ast.Unparen(n.Fun).(*ast.FuncLit); ok {
+				found = found || cfgs.FuncLit(lit).NoReturn()
+			} else if fn := typeutil.StaticCallee(p.pass.TypesInfo, n); fn != nil {
+				found = found || cfgs.NoReturn(fn)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// usesRecoverDirectly returns true if the node is `recover()`, `x = recover()` or a comparison with
+// `recover()` as the left operand, i.e., if executing the node always calls `recover`.
+func (p *Preprocessor) usesRecoverDirectly(node ast.Node) bool {
+	switch n := node.(type) {
+	case *ast.ExprStmt:
+		return p.isBuiltinCall(n.X, typeshelper.BuiltinRecover)
+	case *ast.AssignStmt:
+		return len(n.Rhs) == 1 && p.isBuiltinCall(n.Rhs[0], typeshelper.BuiltinRecover)
+	case *ast.BinaryExpr:
+		return p.isBuiltinCall(n.X, typeshelper.BuiltinRecover)
+	}
+	return false
+}
+
+// endsWithRecoverNilCheck returns true if the last node of the block is `recover() == nil`, or
+// `x == nil` right after `x := recover()`.
+func (p *Preprocessor) endsWithRecoverNilCheck(block *cfg.Block) bool {
+	n := len(block.Nodes)
+	if n == 0 {
+		return false
+	}
+	cond, ok := block.Nodes[n-1].(*ast.BinaryExpr)
+	if !ok || cond.Op != token.EQL || !asthelper.IsLiteral(cond.Y, "nil") {
+		return false
+	}
+	if p.usesRecoverDirectly(cond) {
+		return true
+	}
+
+	ident, ok := ast.Unparen(cond.X).(*ast.Ident)
+	if !ok || n < 2 {
+		return false
+	}
+	assign, ok := block.Nodes[n-2].(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 1 || !p.usesRecoverDirectly(assign) {
+		return false
+	}
+	lhs, ok := assign.Lhs[0].(*ast.Ident)
+	return ok && p.pass.TypesInfo.ObjectOf(lhs) == p.pass.TypesInfo.ObjectOf(ident)
+}
+
 // isBuiltinCall returns true if the expression is a call to the given builtin function.
 func (p *Preprocessor) isBuiltinCall(expr ast.Expr, builtin types.Object) bool {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	ident, ok := ast.Unparen(call.Fun).(*ast.Ident)
-	return ok && p.pass.TypesInfo.Uses[ident] == builtin
-}
-
-// removeNoPanicEdges removes the edges that are taken only if `recover` returns nil, which is
-// never the case after a panic. The conditions must be in the canonical `x == nil` form, where
-// `x` is either the call to `recover` or a variable declared with its result.
-func (p *Preprocessor) removeNoPanicEdges(graph *cfg.CFG) {
-	recovered := make(map[types.Object]bool)
-	for _, block := range graph.Blocks {
-		for _, node := range block.Nodes {
-			assign, ok := node.(*ast.AssignStmt)
-			if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || !p.isBuiltinCall(assign.Rhs[0], typeshelper.BuiltinRecover) {
-				continue
-			}
-			if ident, ok := assign.Lhs[0].(*ast.Ident); ok {
-				if obj := p.pass.TypesInfo.Defs[ident]; obj != nil {
-					recovered[obj] = true
-				}
-			}
-		}
-	}
-
-	for _, block := range graph.Blocks {
-		if len(block.Nodes) == 0 || len(block.Succs) != 2 {
-			continue
-		}
-		cond, ok := block.Nodes[len(block.Nodes)-1].(*ast.BinaryExpr)
-		if !ok || cond.Op != token.EQL || !asthelper.IsLiteral(cond.Y, "nil") {
-			continue
-		}
-		x := ast.Unparen(cond.X)
-		ident, ok := x.(*ast.Ident)
-		if p.isBuiltinCall(x, typeshelper.BuiltinRecover) || (ok && recovered[p.pass.TypesInfo.Uses[ident]]) {
-			block.Succs = block.Succs[1:]
-		}
-	}
+	return ok && typeutil.Callee(p.pass.TypesInfo, call) == builtin
 }
 
 // reachableWithout returns the blocks that are reachable from the entry block without going
-// through any block that satisfies the given predicate.
-func reachableWithout(graph *cfg.CFG, pred func(*cfg.Block) bool) map[*cfg.Block]bool {
+// through the block that contains the given node.
+func reachableWithout(graph *cfg.CFG, node ast.Node) map[*cfg.Block]bool {
 	reachable := make(map[*cfg.Block]bool)
 	stack := []*cfg.Block{graph.Blocks[0]}
 	for len(stack) > 0 {
 		block := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if reachable[block] || pred(block) {
+		if reachable[block] || slices.Contains(block.Nodes, node) {
 			continue
 		}
 		reachable[block] = true
