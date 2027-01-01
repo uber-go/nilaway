@@ -521,6 +521,7 @@ func backpropAcrossReturn(rootNode *RootAssertionNode, node *ast.ReturnStmt) err
 				// we've identified that a multiply-returning function is being returned
 
 				_, producers := rootNode.ParseExprAsProducer(call, true)
+				mutations := namedResultMutationsOf(rootNode)
 				for i := range producers {
 					if producers == nil {
 						// this nil check reflects programmer logic
@@ -559,8 +560,16 @@ func backpropAcrossReturn(rootNode *RootAssertionNode, node *ast.ReturnStmt) err
 
 						// This is a duplicate trigger for tracking "always safe" paths. The analysis of these triggers
 						// will be processed at the inference stage.
+						// Post-return mutation makes the produced value pre-defer only.
+						alwaysSafeProducer := trigger.Producer
+						if mutations.afterReturn[i] {
+							alwaysSafeProducer = &annotation.ProduceTrigger{
+								Annotation: &annotation.ProduceTriggerTautology{},
+								Expr:       call,
+							}
+						}
 						triggerAlwaysSafe := annotation.FullTrigger{
-							Producer: trigger.Producer,
+							Producer: alwaysSafeProducer,
 							Consumer: &annotation.ConsumeTrigger{
 								Annotation: &annotation.UseAsReturn{
 									TriggerIfNonNil: &annotation.TriggerIfNonNil{

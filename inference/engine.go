@@ -28,6 +28,7 @@ import (
 	"go.uber.org/nilaway/assertion/function/assertiontree"
 	"go.uber.org/nilaway/util/analysishelper"
 	"go.uber.org/nilaway/util/orderedmap"
+	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -155,18 +156,39 @@ func (e *Engine) ObserveAnnotations(pkgAnnotations *annotation.ObservedMap) {
 	})
 }
 
+// funcSiteTriggers: trigger indices for a return site + error-returning flag.
+type funcSiteTriggers struct {
+	indices        []int
+	isErrReturning bool
+}
+
+// isErrReturningRetSite reports whether the site's function returns an error.
+func isErrReturningRetSite(key annotation.Key) bool {
+	switch k := key.(type) {
+	case *annotation.RetAnnotationKey:
+		return typeshelper.FuncIsErrReturning(k.FuncDecl.Signature())
+	case *annotation.CallSiteRetAnnotationKey:
+		return typeshelper.FuncIsErrReturning(k.FuncDecl.Signature())
+	default:
+		return false
+	}
+}
+
 // mapGuardMissingAndReturnToFuncSite returns two maps:
-// 1. A map with key being the function return site and value being the list of indices of guard-missing triggers matching the site.
-// 2. A map with key being the function return site and value being the list of indices of return triggers matching the site.
-func (e *Engine) mapGuardMissingAndReturnToFuncSite(triggers []annotation.FullTrigger) (map[primitiveSite][]int, map[primitiveSite][]int) {
-	mapSiteGuardMissing := make(map[primitiveSite][]int)
-	mapSiteReturn := make(map[primitiveSite][]int)
+// 1. A map with key being the function return site and value being the indices of guard-missing triggers matching the site.
+// 2. A map with key being the function return site and value being the indices of return triggers matching the site.
+func (e *Engine) mapGuardMissingAndReturnToFuncSite(triggers []annotation.FullTrigger) (map[primitiveSite]funcSiteTriggers, map[primitiveSite]funcSiteTriggers) {
+	mapSiteGuardMissing := make(map[primitiveSite]funcSiteTriggers)
+	mapSiteReturn := make(map[primitiveSite]funcSiteTriggers)
 
 	for i, trigger := range triggers {
 		if p, ok := trigger.Producer.Annotation.(*annotation.GuardMissing); ok {
 			if o, ok := p.OldAnnotation.(*annotation.FuncReturn); ok && o.IsFromRichCheckEffectFunc {
 				site := e.primitive.site(o.UnderlyingSite(), p.Kind() == annotation.DeepConditional)
-				mapSiteGuardMissing[site] = append(mapSiteGuardMissing[site], i)
+				siteTriggers := mapSiteGuardMissing[site]
+				siteTriggers.indices = append(siteTriggers.indices, i)
+				siteTriggers.isErrReturning = isErrReturningRetSite(o.UnderlyingSite())
+				mapSiteGuardMissing[site] = siteTriggers
 			}
 		}
 	}
@@ -174,11 +196,27 @@ func (e *Engine) mapGuardMissingAndReturnToFuncSite(triggers []annotation.FullTr
 	for i, trigger := range triggers {
 		if c, ok := trigger.Consumer.Annotation.(*annotation.UseAsReturn); ok && c.IsTrackingAlwaysSafe {
 			site := e.primitive.site(c.UnderlyingSite(), c.Kind() == annotation.DeepConditional)
-			mapSiteReturn[site] = append(mapSiteReturn[site], i)
+			siteTriggers := mapSiteReturn[site]
+			siteTriggers.indices = append(siteTriggers.indices, i)
+			siteTriggers.isErrReturning = isErrReturningRetSite(c.UnderlyingSite())
+			mapSiteReturn[site] = siteTriggers
 		}
 	}
 
 	return mapSiteGuardMissing, mapSiteReturn
+}
+
+// allReturnTriggersNonNil: >=1 tracked return, all definitely non-nil.
+func allReturnTriggersNonNil(triggers []annotation.FullTrigger, indices []int) bool {
+	if len(indices) == 0 {
+		return false
+	}
+	for _, index := range indices {
+		if triggers[index].Producer.Annotation.Kind() != annotation.Never {
+			return false
+		}
+	}
+	return true
 }
 
 // ObservePackage observes all the annotations and assertions computed locally about the current
@@ -197,31 +235,74 @@ func (e *Engine) ObservePackage(pkgFullTriggers []annotation.FullTrigger) {
 	// to that function site are non-nil. If so, we can safely delete all the guard-missing triggers for this function site.
 	triggersToBeDeleted := make(map[int]bool)
 	mapSiteGuardMissing, mapSiteReturn := e.mapGuardMissingAndReturnToFuncSite(pkgFullTriggers)
-	for site, guardMissingIndices := range mapSiteGuardMissing {
-		if returnIndices, ok := mapSiteReturn[site]; ok {
-			// Check if all the return triggers to this function site are non-nil.
-			nonnilCnt := 0
-			for _, index := range returnIndices {
-				returnTrigger := pkgFullTriggers[index]
-				if returnTrigger.Producer.Annotation.Kind() != annotation.Never {
-					// break early if we find a potentially nilable trigger
-					break
-				}
-				nonnilCnt++
-			}
-
-			if nonnilCnt == len(returnIndices) {
-				// If all return triggers are non-nil, then we can safely delete all the guard-missing triggers
-				// for this function site.
-				for _, index := range guardMissingIndices {
-					triggersToBeDeleted[index] = true
-				}
+	for site, guardMissing := range mapSiteGuardMissing {
+		if returnTriggers, ok := mapSiteReturn[site]; ok &&
+			allReturnTriggersNonNil(pkgFullTriggers, returnTriggers.indices) {
+			for _, index := range guardMissing.indices {
+				triggersToBeDeleted[index] = true
 			}
 		}
 	}
+
+	// Record always-safe conclusions as facts so they cross package
+	// boundaries. Error-returning only: every return is tracked there,
+	// unlike ok-returns (constant ok only). Trigger order keeps encoded
+	// facts deterministic.
+	returnSites := make([]primitiveSite, 0, len(mapSiteReturn))
+	for site := range mapSiteReturn {
+		returnSites = append(returnSites, site)
+	}
+	slices.SortFunc(returnSites, func(a, b primitiveSite) int {
+		return cmp.Compare(mapSiteReturn[a].indices[0], mapSiteReturn[b].indices[0])
+	})
+	for _, site := range returnSites {
+		returnTriggers := mapSiteReturn[site]
+		if !returnTriggers.isErrReturning ||
+			!allReturnTriggersNonNil(pkgFullTriggers, returnTriggers.indices) {
+			continue
+		}
+		// Don't override an already-determined site.
+		if val, ok := e.inferredMap.Load(site); ok {
+			if determined, ok := val.(*DeterminedVal); ok {
+				if determined.Bool.Val() {
+					continue
+				}
+				// Relabel annotation-only nonnil: downstream only recognizes
+				// the always-safe label.
+				if _, isAnnotation := determined.Bool.(FalseBecauseAnnotation); isAnnotation {
+					e.inferredMap.StoreDetermined(site, FalseBecauseAlwaysSafeErrorReturn{ReturnPos: site.Position})
+				}
+				continue
+			}
+		}
+		e.observeSiteExplanation(site, FalseBecauseAlwaysSafeErrorReturn{ReturnPos: site.Position})
+	}
+
+	// Delete guard-missing triggers for upstream always-safe sites
+	// (error-returning check repeated for imported facts).
+	for site, guardMissing := range mapSiteGuardMissing {
+		if !guardMissing.isErrReturning {
+			continue
+		}
+		val, ok := e.inferredMap.Load(site)
+		if !ok {
+			continue
+		}
+		determined, ok := val.(*DeterminedVal)
+		if !ok || determined.Bool.Val() {
+			continue
+		}
+		if _, ok := determined.Bool.(FalseBecauseAlwaysSafeErrorReturn); !ok {
+			continue
+		}
+		for _, index := range guardMissing.indices {
+			triggersToBeDeleted[index] = true
+		}
+	}
+
 	// Add all placeholder UseAsReturnForAlwaysSafePath triggers to triggersToBeDeleted
-	for _, indices := range mapSiteReturn {
-		for _, index := range indices {
+	for _, returnTriggers := range mapSiteReturn {
+		for _, index := range returnTriggers.indices {
 			triggersToBeDeleted[index] = true
 		}
 	}
@@ -836,6 +917,8 @@ var gobRegisteredTypes = []any{
 	annotation.ConsumeTriggerTautologyRepr{},
 	annotation.TriggerIfNonNilRepr{},
 	annotation.TriggerIfDeepNonNilRepr{},
+
+	FalseBecauseAlwaysSafeErrorReturn{},
 }
 
 // GobRegister must be called in an `init` function before attempting to run any procedure that can

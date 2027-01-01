@@ -550,6 +550,14 @@ func Clone(v *node) *node {
 	return result
 }
 `},
+		{name: "AlwaysSafeErrorReturns", source: `package determinism
+
+// Multiple always-safe sites: fact encoding must be order-stable.
+func AFirst() (*int, error)  { return new(int), nil }
+func BSecond() (*int, error) { return new(int), nil }
+func CThird() (*int, error)  { return new(int), nil }
+func DFourth() (*int, error) { return new(int), nil }
+`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
