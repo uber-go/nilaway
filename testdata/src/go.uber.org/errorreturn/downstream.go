@@ -197,3 +197,10 @@ func testSyncClosureMutationFreshContainingReturnFromOtherPackage() {
 	x, _ := upstream.NewResultWithSyncClosureMutationFreshContainingReturn(1)
 	print(x.V)
 }
+
+// The synchronous closure nils the named result and the return expression
+// passes it through a type assertion, so this dereference must be reported.
+func testSyncClosureMutationTypeAssertReturnFromOtherPackage() {
+	x, _ := upstream.NewResultWithSyncClosureMutationTypeAssertReturn(1)
+	print(x.V) //want "result 0 of `NewResultWithSyncClosureMutationTypeAssertReturn\\(\\)` lacking guarding"
+}

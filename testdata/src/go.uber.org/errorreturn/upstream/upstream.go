@@ -308,3 +308,15 @@ func NewResultWithSyncClosureMutationFreshContainingReturn(i int) (result *Resul
 	}
 	return &Result{Next: result}, nil
 }
+
+// NewResultWithSyncClosureMutationTypeAssertReturn returns nil: the
+// immediately invoked closure overwrites the named result, and the return
+// expression passes it through a type assertion.
+func NewResultWithSyncClosureMutationTypeAssertReturn(i int) (result *Result, err error) {
+	result = &Result{}
+	func() { result = nil }()
+	if i > 0 {
+		return any(result).(*Result), &resultError{}
+	}
+	return any(result).(*Result), nil
+}

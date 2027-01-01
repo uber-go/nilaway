@@ -623,6 +623,8 @@ func readsSynchronouslyMutatedNamedResult(rootNode *RootAssertionNode, mutations
 			expr = e.X
 		case *ast.SliceExpr:
 			expr = e.X
+		case *ast.TypeAssertExpr:
+			expr = e.X
 		case *ast.CallExpr:
 			if len(e.Args) != 1 || !rootNode.Pass().TypesInfo.Types[e.Fun].IsType() {
 				return false
