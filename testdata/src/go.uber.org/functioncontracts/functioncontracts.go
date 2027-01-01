@@ -207,3 +207,47 @@ func barUnnamedParam2() {
 	b2 := fooUnnamedParam(a2) // nilable(param 0) nonnil(result 0)
 	print(*b2)                // No error here.
 }
+
+// A nil input enables both nil returns. Their order determines which
+// source appears in the diagnostic at the caller of passNil.
+// contract(nonnil -> nonnil)
+func chooseResult(p *int) *int {
+	if p != nil {
+		return p
+	}
+	if rand.Intn(2) == 0 {
+		return nil
+	}
+	var other *int
+	return other
+}
+
+func passNil() *int {
+	var p *int
+	return chooseResult(p)
+}
+
+func testReturnOrder() {
+	_ = *passNil() //want "literal `nil` returned from `chooseResult"
+}
+
+var fallback *int
+
+func readFallback() {
+	_ = *fallback //want "global variable `fallback` dereferenced"
+}
+
+// contract(nonnil -> nonnil)
+func orFallback(p *int) *int {
+	if p != nil {
+		return p
+	}
+	return fallback
+}
+
+func testFallback() {
+	// Only the second call can expose the nil seen by readFallback.
+	_ = *orFallback(new(int))
+	var p *int
+	_ = *orFallback(p) //want "(?s)global variable `fallback` returned from `orFallback.*dereferenced"
+}

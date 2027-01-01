@@ -192,9 +192,19 @@ func computeAndConsumeResults(rootNode *RootAssertionNode, node *ast.ReturnStmt)
 
 	if len(node.Results) == 1 {
 		if tupleResult, ok := rootNode.Pass().TypesInfo.Types[node.Results[0]].Type.(*types.Tuple); ok && tupleResult.Len() > 1 {
-			// We're returning a multiply returning function, but one that couldn't be parsed in
-			// backpropAcrossReturn (likely due to being anonymous)
-			// there is no consumption we can compute here, so abort
+			// Unparsed multi-value return (e.g. `return cb()`): no consumption to
+			// compute, but record a blocking trigger so always-safe tracking
+			// still sees this path.
+			sig := rootNode.FuncObj().Signature()
+			if typeshelper.FuncIsErrReturning(sig) || typeshelper.FuncIsOkReturning(sig) {
+				for i := 0; i < tupleResult.Len()-1; i++ {
+					if typeshelper.TypeBarsNilness(sig.Results().At(i).Type()) {
+						continue
+					}
+					addAlwaysSafeBlockingTrigger(rootNode, node.Results[0], i, node, false, /* isNamedReturn */
+						&annotation.ProduceTriggerTautology{})
+				}
+			}
 			return nil
 		}
 	}
@@ -395,12 +405,262 @@ func createGeneralReturnConsumers(rootNode *RootAssertionNode, results []ast.Exp
 	}
 }
 
+// addAlwaysSafeBlockingTrigger records a potentially-nil producer for a
+// return path that cannot be tracked precisely.
+func addAlwaysSafeBlockingTrigger(rootNode *RootAssertionNode, expr ast.Expr, retNum int, retStmt *ast.ReturnStmt, isNamedReturn bool, producer annotation.ProducingAnnotationTrigger) {
+	rootNode.AddNewTriggers(annotation.FullTrigger{
+		Producer: &annotation.ProduceTrigger{
+			Annotation: producer,
+			Expr:       expr,
+		},
+		Consumer: &annotation.ConsumeTrigger{
+			Annotation: &annotation.UseAsReturn{
+				TriggerIfNonNil: &annotation.TriggerIfNonNil{
+					Ann: &annotation.RetAnnotationKey{
+						FuncDecl: rootNode.FuncObj(),
+						RetNum:   retNum,
+					},
+				},
+				IsNamedReturn:        isNamedReturn,
+				IsTrackingAlwaysSafe: true,
+				RetStmt:              retStmt},
+			Expr:   expr,
+			Guards: guard.NoGuards(),
+		},
+	})
+}
+
+// namedResultMutations indexes named results closure code can overwrite:
+// afterReturn may run after return values are set (incl. address-taken);
+// synchronous completes before execution continues, so it only affects
+// returns of the pre-closure value.
+type namedResultMutations struct {
+	afterReturn map[int]bool
+	synchronous map[int]bool
+	// byObject maps named result objects to indices (identity, not name).
+	byObject map[types.Object]int
+}
+
+// closureContext is when visited code can run relative to return values being set.
+type closureContext int
+
+const (
+	outsideClosure       closureContext = iota // enclosing function's own flow
+	inSynchronousClosure                       // invoked immediately, completes inline
+	inEscapingClosure                          // may run after return values are set
+)
+
+type namedResultMutatedVisitor struct {
+	rootNode  *RootAssertionNode
+	byObject  map[types.Object]int
+	mutations *namedResultMutations
+	context   closureContext
+}
+
+func (v namedResultMutatedVisitor) Visit(node ast.Node) ast.Visitor {
+	switch node := node.(type) {
+	case *ast.CallExpr:
+		if lit := funcLitOf(node.Fun); lit != nil {
+			// Arguments evaluate in the current context; the body inherits it,
+			// promoted to synchronous from the function's own flow.
+			bodyContext := v.context
+			if bodyContext == outsideClosure {
+				bodyContext = inSynchronousClosure
+			}
+			v.walkFuncLit(lit, bodyContext)
+			for _, arg := range node.Args {
+				ast.Walk(v, arg)
+			}
+			return nil
+		}
+	case *ast.DeferStmt:
+		// Deferred: after return values are set, unless inside a synchronous
+		// closure, where it runs when that closure returns.
+		if lit := funcLitOf(node.Call.Fun); lit != nil {
+			bodyContext := inEscapingClosure
+			if v.context == inSynchronousClosure {
+				bodyContext = inSynchronousClosure
+			}
+			v.walkFuncLit(lit, bodyContext)
+			for _, arg := range node.Call.Args {
+				ast.Walk(v, arg)
+			}
+			return nil
+		}
+	case *ast.GoStmt:
+		// go: may run after return values are set.
+		if lit := funcLitOf(node.Call.Fun); lit != nil {
+			v.walkFuncLit(lit, inEscapingClosure)
+			for _, arg := range node.Call.Args {
+				ast.Walk(v, arg)
+			}
+			return nil
+		}
+	case *ast.FuncLit:
+		// Not invoked immediately: may run after return values are set.
+		v.walkFuncLit(node, inEscapingClosure)
+		return nil
+	case *ast.AssignStmt:
+		if v.context != outsideClosure {
+			for _, lhs := range node.Lhs {
+				v.markIfNamedResult(lhs)
+			}
+		}
+	case *ast.RangeStmt:
+		if v.context != outsideClosure && node.Tok == token.ASSIGN {
+			v.markIfNamedResult(node.Key)
+			v.markIfNamedResult(node.Value)
+		}
+	case *ast.UnaryExpr:
+		if node.Op == token.AND {
+			// Address holders can overwrite after return values are set.
+			v.markAfterReturn(node.X)
+		}
+	}
+	return v
+}
+
+// walkFuncLit visits the type in the current context, body in bodyContext.
+func (v namedResultMutatedVisitor) walkFuncLit(lit *ast.FuncLit, bodyContext closureContext) {
+	ast.Walk(v, lit.Type)
+	bodyVisitor := v
+	bodyVisitor.context = bodyContext
+	ast.Walk(bodyVisitor, lit.Body)
+}
+
+// funcLitOf unwraps parentheses to a function literal, or returns nil.
+func funcLitOf(expr ast.Expr) *ast.FuncLit {
+	lit, _ := ast.Unparen(expr).(*ast.FuncLit)
+	return lit
+}
+
+func (v namedResultMutatedVisitor) markIfNamedResult(expr ast.Expr) {
+	index, ok := v.namedResultIndex(expr)
+	if !ok {
+		return
+	}
+	if v.context == inSynchronousClosure {
+		v.mutations.synchronous[index] = true
+	} else {
+		v.mutations.afterReturn[index] = true
+	}
+}
+
+func (v namedResultMutatedVisitor) markAfterReturn(expr ast.Expr) {
+	if index, ok := v.namedResultIndex(expr); ok {
+		v.mutations.afterReturn[index] = true
+	}
+}
+
+func (v namedResultMutatedVisitor) namedResultIndex(expr ast.Expr) (int, bool) {
+	// Targets/operands may be parenthesized: (result) = nil, &(result).
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return 0, false
+	}
+	index, ok := v.byObject[v.rootNode.ObjectOf(ident)]
+	return index, ok
+}
+
+// namedResultMutationsOf collects mutations; empty without named results.
+func namedResultMutationsOf(rootNode *RootAssertionNode) namedResultMutations {
+	mutations := namedResultMutations{
+		afterReturn: make(map[int]bool),
+		synchronous: make(map[int]bool),
+	}
+	decl := rootNode.FuncDecl()
+	if decl == nil || decl.Body == nil || decl.Type.Results == nil {
+		return mutations
+	}
+	byObject := make(map[types.Object]int)
+	index := 0
+	for _, field := range decl.Type.Results.List {
+		if len(field.Names) == 0 {
+			index++
+			continue
+		}
+		for _, name := range field.Names {
+			if name.Name != "_" {
+				if obj := rootNode.ObjectOf(name); obj != nil {
+					byObject[obj] = index
+				}
+			}
+			index++
+		}
+	}
+	if len(byObject) == 0 {
+		return mutations
+	}
+	mutations.byObject = byObject
+	visitor := namedResultMutatedVisitor{
+		rootNode:  rootNode,
+		byObject:  byObject,
+		mutations: &mutations,
+	}
+	ast.Walk(visitor, decl.Body)
+	return mutations
+}
+
+// returnsVariable: a variable's tracked value may predate a synchronous
+// closure; a non-variable expression is assigned after it completes.
+func returnsVariable(expr ast.Expr) bool {
+	_, ok := ast.Unparen(expr).(*ast.Ident)
+	return ok
+}
+
+// readsSynchronouslyMutatedNamedResult reports whether expr's shallow
+// nilability comes from a named result a synchronous closure may have
+// overwritten. Only constructs that pass through their operand's nilability
+// are unwrapped, so a fresh allocation containing the result (e.g.
+// &T{Next: result}) stays always-safe.
+func readsSynchronouslyMutatedNamedResult(rootNode *RootAssertionNode, mutations namedResultMutations, expr ast.Expr) bool {
+	if len(mutations.synchronous) == 0 {
+		return false
+	}
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.SliceExpr:
+			expr = e.X
+		case *ast.TypeAssertExpr:
+			expr = e.X
+		case *ast.CallExpr:
+			if len(e.Args) != 1 || !rootNode.Pass().TypesInfo.Types[e.Fun].IsType() {
+				return false
+			}
+			expr = e.Args[0]
+		case *ast.Ident:
+			index, ok := mutations.byObject[rootNode.ObjectOf(e)]
+			return ok && mutations.synchronous[index]
+		default:
+			return false
+		}
+	}
+}
+
 // createReturnConsumersForAlwaysSafe creates return consumers for the non-return expressions in the return statement
 // for tracking potential "always safe" cases
 func createReturnConsumersForAlwaysSafe(rootNode *RootAssertionNode, nonErrResults []ast.Expr, retStmt *ast.ReturnStmt, isNamedReturn bool) {
+	mutations := namedResultMutationsOf(rootNode)
 	for i := range nonErrResults {
-		// don't do anything if the expression is a blank identifier ("_")
 		if asthelper.IsEmptyExpr(nonErrResults[i]) {
+			// Blank named result: caller gets the zero value; record the path.
+			if !typeshelper.TypeBarsNilness(rootNode.FuncObj().Signature().Results().At(i).Type()) {
+				addAlwaysSafeBlockingTrigger(rootNode, nonErrResults[i], i, retStmt, isNamedReturn,
+					&annotation.BlankVarReturn{ProduceTriggerTautology: &annotation.ProduceTriggerTautology{}})
+			}
+			continue
+		}
+		if mutations.afterReturn[i] || (mutations.synchronous[i] && returnsVariable(nonErrResults[i])) ||
+			readsSynchronouslyMutatedNamedResult(rootNode, mutations, nonErrResults[i]) {
+			// Tracked value may predate a mutation that overwrites the result;
+			// block this path. Independent expressions assigned after a
+			// synchronous closure are not blocked.
+			if !typeshelper.TypeBarsNilness(rootNode.FuncObj().Signature().Results().At(i).Type()) {
+				addAlwaysSafeBlockingTrigger(rootNode, nonErrResults[i], i, retStmt, isNamedReturn,
+					&annotation.ProduceTriggerTautology{})
+			}
 			continue
 		}
 

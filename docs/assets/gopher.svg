@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 160 1138 1060" width="148" height="138">
+  <title>Go Gopher catching a nil</title>
+  <desc>Adapted from Renee French's Go Gopher (https://go.dev/blog/gopher), CC BY 4.0.</desc>
+  <g stroke="#101214" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" fill="#50c1e8">
+    <path d="M258 446C140 399 176 267 273 254Q339 248 369 320M1066 318C1121 184 1300 271 1247 387Q1226 430 1166 446"/>
+    <g fill="#080909">
+      <circle cx="287" cy="362" r="35"/>
+      <circle cx="1151" cy="362" r="35"/>
+    </g>
+    <path d="M185 821C185 595 209 432 369 319Q508 214 657 220L632 190 683 221 679 176 709 220 749 185 786 174 750 217Q911 208 1066 318C1214 436 1256 626 1253 821Q1253 902 1169 902H269Q185 902 185 821Z"/>
+    <g fill="#fff">
+      <path d="M496 425C289 430 271 732 487 744C706 751 717 428 496 425Z"/>
+      <path d="M915 422C717 427 710 717 907 732C1113 746 1146 422 915 422Z"/>
+      <path d="M664 811L668 880H773L775 810M720 805V878"/>
+    </g>
+    <g fill="#080909" stroke="none">
+      <circle cx="541" cy="699" r="38"/>
+      <circle cx="885" cy="692" r="37"/>
+      <circle fill="#fff" cx="530" cy="694" r="6"/>
+      <circle fill="#fff" cx="876" cy="687" r="6"/>
+    </g>
+    <path fill="#efc990" d="M718 804C667 805 647 846 601 817C553 782 598 702 706 709C835 701 887 766 836 815C796 849 765 805 718 804Z"/>
+    <ellipse cx="717" cy="719" rx="59" ry="35" fill="#080909"/>
+    <g transform="rotate(-4 719 1015)">
+      <rect x="423" y="870" width="592" height="300" rx="72" fill="#ffcf52" stroke-width="14"/>
+      <!-- Draw the nil token without relying on a particular font. -->
+      <g fill="none" stroke-width="32">
+        <path d="M567 1088V989M567 1034C567 978 645 965 645 1025V1088"/>
+        <path d="M696 990H733V1088M692 1088H772"/>
+        <path d="M812 943H848V1055Q848 1088 885 1088"/>
+      </g>
+      <circle cx="730" cy="943" r="19" fill="#101214" stroke="none"/>
+      <g fill="#efc990" transform="translate(201 21)">
+        <path id="paw" d="M168 893C142 849 187 779 261 791C331 795 355 867 324 900Q308 916 283 898Q252 915 221 898Q188 920 168 893ZM221 898Q215 881 219 858M283 898Q278 875 280 857"/>
+        <use href="#paw" x="540"/>
+      </g>
+    </g>
+  </g>
+</svg>

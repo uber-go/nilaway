@@ -92,14 +92,30 @@ func TestNilAway(t *testing.T) {
 		{name: "CtrlflowIntrinsic", patterns: []string{"go.uber.org/zap"}},
 	}
 
+	// Run the selected fixtures together so shared dependencies and their facts
+	// are analyzed only once. Each subtest registers its patterns before
+	// t.Parallel and resumes after the parent has populated results.
+	var patterns []string
+	var results []*analysistest.Result
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 			t.Logf("Running test for packages %s", tt.patterns)
+			patterns = append(patterns, tt.patterns...)
+			t.Parallel()
 
-			analysistest.Run(t, testdata, Analyzer, tt.patterns...)
+			// A package pattern can match nothing even when the rest of the batch succeeds.
+			for _, pattern := range tt.patterns {
+				base, recursive := strings.CutSuffix(pattern, "/...")
+				matched := slices.ContainsFunc(results, func(r *analysistest.Result) bool {
+					path := r.Action.Package.PkgPath
+					return path == base || (recursive && strings.HasPrefix(path, base+"/"))
+				})
+				require.True(t, matched, "no packages matched %s", pattern)
+			}
 		})
+	}
+	if len(patterns) > 0 {
+		results = analysistest.Run(t, testdata, Analyzer, patterns...)
 	}
 }
 
@@ -533,6 +549,14 @@ func Clone(v *node) *node {
 	}
 	return result
 }
+`},
+		{name: "AlwaysSafeErrorReturns", source: `package determinism
+
+// Multiple always-safe sites: fact encoding must be order-stable.
+func AFirst() (*int, error)  { return new(int), nil }
+func BSecond() (*int, error) { return new(int), nil }
+func CThird() (*int, error)  { return new(int), nil }
+func DFourth() (*int, error) { return new(int), nil }
 `},
 	} {
 		t.Run(test.name, func(t *testing.T) {

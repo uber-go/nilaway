@@ -23,3 +23,6 @@ import "go.uber.org/transitivefacts/iface/upstream"
 func Invoke(h upstream.Handler) {
 	upstream.Run(h)
 }
+
+// Read records a fact for Source.Value without determining its nilability.
+func Read(s upstream.Source) *int { return s.Value() }
