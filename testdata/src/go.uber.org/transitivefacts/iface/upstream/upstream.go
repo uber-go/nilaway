@@ -27,3 +27,9 @@ type Handler interface {
 func Run(h Handler) {
 	h.Handle(nil)
 }
+
+// Source has no callers or implementations here, so upstream exports no
+// nilability fact for the result of Value.
+type Source interface {
+	Value() *int
+}

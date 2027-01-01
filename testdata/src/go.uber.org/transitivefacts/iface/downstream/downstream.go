@@ -18,7 +18,10 @@
 // is forwarded through middle.
 package downstream
 
-import "go.uber.org/transitivefacts/iface/middle"
+import (
+	"go.uber.org/transitivefacts/iface/middle"
+	"go.uber.org/transitivefacts/iface/upstream/impl"
+)
 
 type derefHandler struct{}
 
@@ -28,4 +31,12 @@ func (derefHandler) Handle(x *int) {
 
 func useInterface() {
 	middle.Invoke(derefHandler{})
+}
+
+// Keep middle and upstream/impl at different directory depths so go vet gives
+// them different relative paths for Source.Value. Only impl knows Value can
+// return nil. Its package path sorts last, so its position must win regardless
+// of the order in which the driver supplies the facts.
+func readSource() {
+	print(*impl.New().Value()) //want "result 0 of `Value\\(\\)` dereferenced"
 }
