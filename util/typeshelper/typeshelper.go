@@ -59,6 +59,12 @@ var BuiltinDelete = types.Universe.Lookup("delete")
 // BuiltinClear is the builtin "clear" function object.
 var BuiltinClear = types.Universe.Lookup("clear")
 
+// BuiltinPanic is the builtin "panic" function object.
+var BuiltinPanic = types.Universe.Lookup("panic")
+
+// BuiltinRecover is the builtin "recover" function object.
+var BuiltinRecover = types.Universe.Lookup("recover")
+
 // StaticCallTarget describes a statically resolved call. Origin identifies the declared function;
 // for a generic instantiation, it is the generic declaration. Signature describes this call's
 // parameter and result types after type arguments and method selection have been applied.
