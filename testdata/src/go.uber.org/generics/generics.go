@@ -16,7 +16,6 @@
 // Currently, we do not have support for generics yet, so this package simply tests that
 // NilAway should not panic when seeing ASTs related to generics.
 // TODO: Add support for generics.
-//
 package generics
 
 type A struct{}
@@ -135,4 +134,99 @@ func useGenericFuncWithEmptyIdent() {
 	if err != nil {
 		return
 	}
+}
+
+func consumePointer[T any](p *int) {
+	print(*p) //want "passed as arg"
+}
+
+func nilPointer[A, B any]() *int {
+	return nil
+}
+
+func useGenericPointers() {
+	consumePointer[int](nil)
+	p := nilPointer[int, string]()
+	print(*p) //want "returned from .nilPointer.* in position 0"
+}
+
+// An indexed function value uses the same syntax as a single type argument.
+func useIndexedFunction(handlers []func() (*int, error), i int) {
+	p, err := handlers[i]()
+	if err == nil {
+		print(*p)
+	}
+}
+
+// Explicit type arguments must preserve the separate result flows.
+func freshPair[A, B any]() (*int, *string) {
+	return new(int), new(string)
+}
+
+func partialPair[T any]() (*int, *string) {
+	return nil, new(string)
+}
+
+func partialPairWithError[A, B any](err error) (*int, *string, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, new(string), nil
+}
+
+func usePairWithError(inputErr error) {
+	x, y, err := partialPairWithError[int, string](inputErr)
+	if err == nil {
+		print(*y)
+		print(*x) //want "returned from .partialPairWithError.* in position 0"
+	}
+
+	_, z, _ := partialPairWithError[int, string](inputErr)
+	print(*z) //want "lacking guarding"
+}
+
+func lookup[A, B any](present bool) (*int, bool) {
+	if present {
+		return new(int), true
+	}
+	return nil, false
+}
+
+func useLookup(present bool) {
+	if p, ok := lookup[int, string](present); ok {
+		print(*p)
+	}
+	q, _ := lookup[int, string](present)
+	print(*q) //want "lacking guarding"
+}
+
+func forwardPair[A, B any](a *int, b *string) (*int, *string) {
+	return a, b
+}
+
+func constrainedPair[A any, B ~*A](v B) (*A, int) {
+	return v, 0
+}
+
+func zeroPair[A, B any]() (a A, b B) {
+	return
+}
+
+func usePairs() {
+	x, y := freshPair[int, string]()
+	print(*x, *y)
+
+	p, q := partialPair[int]()
+	print(*q)
+	print(*p) //want "returned from .partialPair.* in position 0"
+
+	a, b := forwardPair[int, string](new(int), nil)
+	print(*a)
+	print(*b) //want "dereferenced"
+
+	u, _ := zeroPair[*int, string]()
+	print(*u) //want "dereferenced"
+
+	v, _ := constrainedPair[int, *int](nil)
+	print(*v) //want "dereferenced"
 }

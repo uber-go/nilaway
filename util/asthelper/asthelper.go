@@ -240,18 +240,24 @@ func GetFieldVal(compElts []ast.Expr, fieldName string, numFields int, index int
 	return nil
 }
 
-// FuncIdentFromCallExpr return a function identified from a call expression, nil otherwise
-// nilable(result 0)
+// FuncIdentFromCallExpr returns the base identifier of a call, if any.
+// For f[x](), callers need type information to distinguish instantiation from indexing.
 func FuncIdentFromCallExpr(expr *ast.CallExpr) *ast.Ident {
-	switch fun := expr.Fun.(type) {
+	fun := expr.Fun
+	// Unwrap explicit type arguments in calls such as f[T]() and f[T, U]().
+	switch inst := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(inst.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(inst.X)
+	}
+	switch fun := fun.(type) {
 	case *ast.Ident:
 		return fun
 	case *ast.SelectorExpr:
 		return fun.Sel
-	default:
-		// case of anonymous function
-		return nil
 	}
+	return nil
 }
 
 // GetFunctionParamNode returns the ast param node matching the variable searchParam
