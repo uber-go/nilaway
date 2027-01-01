@@ -219,11 +219,12 @@ func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checkPointees boo
 			}
 		}
 	}
-	if outer == nil || !hasCall {
+	if outer == nil {
 		return false
 	}
-	// Start on both sides of the binding to include aliases created in
-	// the caller. Skip the edge between them when visiting the caller.
+	// Even without a call, an assignment can store a callback that later
+	// changes a capture. Check both sides of the binding, since the callback
+	// can be created in the caller or inside this closure.
 	for i, binding := range outer.Bindings {
 		if addressEscapes(binding, outer, false) || addressEscapes(fn.FreeVars[i], nil, false) {
 			return true
@@ -308,6 +309,11 @@ func addressEscapes(addr ssa.Value, outer *ssa.MakeClosure, indirect bool) bool 
 
 func onlyCalledDirectly(closure *ssa.MakeClosure) bool {
 	for _, ref := range *closure.Referrers() {
+		// A direct defer doesn't expose the callback to another function.
+		// closureCalls already excludes deferred writes to named results.
+		if d, ok := ref.(*ssa.Defer); ok && d.Call.Value == closure {
+			continue
+		}
 		if call, ok := ref.(*ssa.Call); !ok || call.Call.Value != closure {
 			return false
 		}

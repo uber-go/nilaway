@@ -689,6 +689,40 @@ func testClosureWithGenericCallback() {
 	_ = n
 }
 
+func testClosureWithEscapingCallback() {
+	var p *int
+	var cb func()
+	func() {
+		p = new(int)
+		cb = func() { p = nil }
+	}()
+	cb()
+	_ = *p //want "dereferenced"
+}
+
+func testClosureWithCopiedCallback() {
+	var p *int
+	var cb func()
+	reset := func() { p = nil }
+	func() {
+		p = new(int)
+		cb = reset
+	}()
+	cb()
+	_ = *p //want "dereferenced"
+}
+
+func testClosureWithReadOnlyCallbackValue() {
+	var p *int
+	var cb func()
+	func() {
+		p = new(int)
+		cb = func() { _ = *p }
+	}()
+	cb()
+	_ = *p
+}
+
 func testNestedClosureLocalArray() {
 	var p *int
 	var n int
