@@ -127,29 +127,25 @@ func (p *Preprocessor) closureBody(callee *ssa.Function, closure *ssa.MakeClosur
 	}
 	// A call on the right-hand side can undo an earlier assignment. Don't
 	// inline just p = new(int) if a nested call could set p back to nil.
-	if hasHiddenWrites(callee, closure) {
+	if hasHiddenWrites(callee, closure, make(map[*ssa.Function]bool)) {
 		return nil
 	}
 	return lit.Body
 }
 
-// hasHiddenWrites checks calls in the assignment body and at most one level
-// of nested closures. Only the outer body's assignments are inlined. For
-// a nested call, outer is nil and the enclosing bindings are checked by the caller.
-func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure) bool {
+// hasHiddenWrites checks the assignment body and its directly called local
+// closures. Only the outer body's assignments are inlined. Each nested body
+// is checked once, even if several calls resolve to the same closure.
+func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure, checked map[*ssa.Function]bool) bool {
 	nested := outer == nil
 	hasCall := false
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			switch instr := instr.(type) {
 			case *ssa.Store:
-				if !nested {
-					continue
-				}
-				// A nested assignment can write a capture directly, through
-				// a parameter, or through a pointer loaded from a variable.
-				switch instr.Addr.(type) {
-				case *ssa.FreeVar, *ssa.Parameter, *ssa.UnOp:
+				// Only the outer assignments are visible to backpropagation.
+				// Nested stores must be confined to local storage.
+				if nested && !localStorage(instr.Addr) {
 					return true
 				}
 			case ssa.CallInstruction:
@@ -162,46 +158,71 @@ func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure) bool {
 				if target == nil {
 					return true
 				}
-				if target.Parent() == fn && (nested || hasHiddenWrites(target, nil)) {
-					return true
+				if target.Parent() == fn && !checked[target] {
+					checked[target] = true
+					if hasHiddenWrites(target, nil, checked) {
+						return true
+					}
 				}
 			}
 		}
 	}
-	if !hasCall {
+	if outer == nil || !hasCall {
 		return false
 	}
-	// The same captured location is a free variable in the body and a
-	// binding in the caller. An alias or callback may have been created
-	// on either side, even before the closure was defined.
-	for i, v := range fn.FreeVars {
-		if addressEscapes(v, nil) {
-			return true
-		}
-		if outer != nil && addressEscapes(outer.Bindings[i], outer) {
+	// Start on both sides of the binding to include aliases created in
+	// the caller. Skip the edge between them when visiting the caller.
+	for i, binding := range outer.Bindings {
+		if addressEscapes(binding, outer, false) || addressEscapes(fn.FreeVars[i], nil, false) {
 			return true
 		}
 	}
 	return false
 }
 
-// Loads and direct assignments don't pass the address on. Another closure
-// can expose it to a helper unless all its uses are direct calls.
-func addressEscapes(addr ssa.Value, outer *ssa.MakeClosure) bool {
+// A field or array element can belong to a local composite literal, or
+// to an object reachable through a capture. Follow the address to its base.
+func localStorage(addr ssa.Value) bool {
+	switch addr := addr.(type) {
+	case *ssa.Alloc:
+		return true
+	case *ssa.FieldAddr:
+		return localStorage(addr.X)
+	case *ssa.IndexAddr:
+		return localStorage(addr.X)
+	default:
+		return false
+	}
+}
+
+// addressEscapes follows a captured location into closures that bind it.
+// A direct call can still return the address or a callback that writes to it.
+// For an escaped callback, allow only loads, including through the captured
+// pointer. A store through that pointer can invalidate a field or element.
+func addressEscapes(addr ssa.Value, outer *ssa.MakeClosure, indirect bool) bool {
 	for _, ref := range *addr.Referrers() {
 		switch ref := ref.(type) {
 		case *ssa.UnOp:
-			continue
+			if indirect && addressEscapes(ref, nil, true) {
+				return true
+			}
 		case *ssa.Store:
-			if ref.Addr == addr {
-				continue
+			if indirect || ref.Addr != addr {
+				return true
 			}
 		case *ssa.MakeClosure:
-			if ref == outer || onlyCalledDirectly(ref) {
+			if ref == outer {
 				continue
 			}
+			fn := ref.Fn.(*ssa.Function)
+			for i, binding := range ref.Bindings {
+				if binding == addr && addressEscapes(fn.FreeVars[i], nil, indirect || !onlyCalledDirectly(ref)) {
+					return true
+				}
+			}
+		default:
+			return true
 		}
-		return true
 	}
 	return false
 }

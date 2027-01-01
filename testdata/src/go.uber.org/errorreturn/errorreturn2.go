@@ -535,6 +535,94 @@ func testClosureHelperWithInlineCallback() {
 	_ = n
 }
 
+func invokeCallback(cb func()) int {
+	cb()
+	return 0
+}
+
+func testClosureHelperWithReturnedCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeCallback(func() func() {
+			return func() { p = nil }
+		}())
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithReturnedAddress() {
+	var p *int
+	var n int
+	ptr := func() **int { return &p }()
+	func() {
+		p = new(int)
+		n = clearThroughPointer(ptr)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithReturnedFieldWrite() {
+	var p *S
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = invokeCallback(func() func() {
+			return func() { p.f = nil }
+		}())
+	}()
+	_ = *p.f //want "accessed field"
+	_ = n
+}
+
+func testNestedClosureFieldWrite() {
+	var p *S
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = func() int {
+			return func() int {
+				p.f = nil
+				return 0
+			}()
+		}()
+	}()
+	_ = *p.f //want "accessed field"
+	_ = n
+}
+
+func testNestedClosureLocalArray() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = func() int {
+			values := [2]int{*p, 0}
+			return values[0]
+		}()
+	}()
+	_ = *p
+	_ = n
+}
+
+func testClosureHelperWithReadOnlyCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeCallback(func() func() {
+			read := func() func() { return func() { _ = *p } }
+			_ = read()
+			return read()
+		}())
+	}()
+	_ = *p
+	_ = n
+}
+
 func readPointer(p *int) int { return *p }
 
 func testClosureHelperWithDirectSibling() {
