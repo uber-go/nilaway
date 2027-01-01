@@ -13,13 +13,34 @@ make build                    # Build the nilaway binary to <project root>/bin/
 ## Testing
 
 ```bash
-make test                     # Run unit tests for all modules
+make test                     # Run tests for all modules with the race detector
 make cover                    # Run tests with coverage reports
 make integration-test         # Run integration tests (using real drivers)
 make bench                    # Run benchmarks
 ```
 
-The CodSpeed workflow also benchmarks pinned Uber Fx on pull requests, with
+### Writing tests
+
+**Prefer real Go examples in `testdata`.** Add a small example to an existing package when
+possible. For a bug fix, first verify that the example fails without the fix.
+
+Mark expected diagnostics with `//want "pattern"` on the line where NilAway should report
+them. Match only the part of the message that matters. For a false positive, leave the safe
+line unmarked so an unexpected diagnostic fails the test.
+
+**Add a unit test only when a `testdata` example cannot reliably catch the regression.**
+Explain why in a comment and assert only the property that matters. Avoid coupling tests
+to internal data structures or intermediate steps.
+
+Packages under `testdata/src/go.uber.org` must use the default configuration and should be
+safe to run in parallel. Both `TestNilAway` and the integration drivers use these examples.
+If a new package falls outside the existing patterns, add it to `TestNilAway` in
+`nilaway_test.go`. Tests that require special flags must run serially, with their packages
+directly under `testdata/src`.
+
+### Benchmarks
+
+The CodSpeed workflow benchmarks pinned Uber Fx on pull requests, with
 Fx, Dig, Zap, and Multierr in NilAway's analysis scope.
 It prepares the module and its dependencies before timing, then measures
 NilAway's in-process analysis of the Linux/amd64 package graph with cgo disabled.
@@ -33,9 +54,7 @@ corpus_dir=$(bash .github/scripts/prepare-fx-benchmark.sh) &&
   NILAWAY_BENCH_FX_DIR="$corpus_dir" go test -run='^$' -bench='^BenchmarkNilAwayProject$' .
 ```
 
-Test packages under `testdata/src/go.uber.org` must use the default configuration and should be
-safe to run in parallel. Tests that require special flags must run serially, with their packages
-placed directly under `testdata/src` instead.
+### Golden tests
 
 The following golden tests are available, which run NilAway on a base (usually `main`) and test (usually `HEAD`) branches
 on stdlib and compare the differences of NilAway violations. This is mostly run in CI to catch unexpected breakages.
