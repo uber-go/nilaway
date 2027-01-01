@@ -270,7 +270,9 @@ func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars 
 // at removal time and must not be matched against the deletion. Consumers created later in
 // backpropagation (reads earlier in the program, before this assignment) are not marked, and
 // merging intersects the recorded variables, so a reassignment on only one branch does not
-// exempt a read that is of the deleted entry on the other branch.
+// exempt a read that is of the deleted entry on the other branch. Only variables assigned by
+// node are recorded, so reassigning one variable in a compound key (e.g. `inner` in
+// `m[outer][outer+inner]`) does not also mark an unchanged variable (`outer`) as reassigned.
 //
 // Only direct assignments visible in this function's CFG are recorded: assignments (including
 // compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
@@ -295,8 +297,14 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 	}
 
 	var targetLocations []ast.Expr
+	var targetVars []*types.Var
 	for _, target := range targets {
 		targetLocations = locationSubexprs(rootNode, target, targetLocations)
+		for _, variable := range varsInExpr(rootNode, target) {
+			if !slices.Contains(targetVars, variable) {
+				targetVars = append(targetVars, variable)
+			}
+		}
 	}
 	if len(targetLocations) == 0 {
 		return
@@ -308,7 +316,13 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 			if indexChild, ok := child.(*indexAssertionNode); ok &&
 				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) &&
 				keyMayChange(rootNode, indexChild.index, targetLocations) {
-				if vars := varsInExpr(rootNode, indexChild.index); len(vars) > 0 {
+				var vars []*types.Var
+				for _, variable := range varsInExpr(rootNode, indexChild.index) {
+					if slices.Contains(targetVars, variable) {
+						vars = append(vars, variable)
+					}
+				}
+				if len(vars) > 0 {
 					addReassignedMapKeyVars(child, vars)
 				}
 			}
