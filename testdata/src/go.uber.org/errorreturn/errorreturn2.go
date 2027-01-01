@@ -347,6 +347,109 @@ func testAlwaysSafe(i int) {
 	}
 }
 
+// An immediately invoked closure can change the value returned alongside an error (#637).
+func retAfterClosure() (*S, error) {
+	x := &S{}
+	func() { x = nil }()
+	return x, errors.New("failed")
+}
+
+func retAfterStoredClosure() (*S, error) {
+	x := &S{}
+	clearX := func() { x = nil }
+	clearX()
+	return x, errors.New("failed")
+}
+
+func retAfterClosureReassign() (*S, error) {
+	var x *S
+	func() {
+		x = nil
+		x = &S{}
+	}()
+	defer func() { x = nil }() // The return expression is evaluated before the defer.
+	return x, errors.New("failed")
+}
+
+// With a named result a defer can replace even an explicitly returned value.
+func retDeferredNil() (out *S, err error) {
+	var x *S
+	func() { x = &S{} }()
+	defer func() { out = nil }()
+	return x, errors.New("failed")
+}
+
+func retDeferredNonNil() (out *S, err error) {
+	out = &S{}
+	func() { out = nil }()
+	defer func() { out = &S{} }()
+	return out, errors.New("failed")
+}
+
+func testClosureReturns() {
+	x, _ := retAfterClosure()
+	_ = x.f //want "result 0 of `retAfterClosure.*` lacking guarding"
+
+	z, _ := retAfterStoredClosure()
+	_ = z.f //want "result 0 of `retAfterStoredClosure.*` lacking guarding"
+
+	y, _ := retAfterClosureReassign()
+	_ = y.f
+
+	a, _ := retDeferredNil()
+	_ = a.f //want "result 0 of `retDeferredNil.*` lacking guarding"
+
+	b, _ := retDeferredNonNil()
+	_ = b.f
+}
+
+func testClosureAssignments() {
+	var zero *S
+	x := &S{}
+	set := func() { x = zero }
+	_ = x.f // Defining the closure doesn't run it.
+	{
+		x := &S{}
+		set()
+		_ = x.f // The call writes the outer x.
+	}
+	_ = x.f //want "unassigned variable `zero`"
+
+	set = func() { x = &S{} }
+	set()
+	_ = x.f
+}
+
+func testUnresolvedClosure(cond bool) {
+	var x *S
+	set := func() { x = &S{} }
+	if cond {
+		set = func() { x = nil }
+	}
+	set()
+	_ = x.f //want "accessed field"
+}
+
+func testAsyncClosure() {
+	var x *S
+	go func() { x = &S{} }()
+	_ = x.f //want "unassigned variable `x`"
+}
+
+func testRepeatedClosureGuards(i int) {
+	x := new(int)
+	var err error
+	load := func() { x, err = retSometimesNilPtrErr(i) }
+	load()
+	if err == nil {
+		_ = *x
+	}
+	load()
+	if err == nil {
+		_ = *x
+	}
+}
+
 // Test always safe through multiple hops. Currently, we support only immediate function call for "always safe" tracking.
 // Hence, the below cases are expected to report errors.
 // TODO: add support for multiple hops to address the false positives
