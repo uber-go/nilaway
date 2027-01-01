@@ -14,10 +14,7 @@
 
 package namedreturn
 
-import (
-	"errors"
-	"sync"
-)
+import "errors"
 
 // When a deferred function recovers from a panic, the function returns the current values of its
 // named results. The callers are declared before the producers (see the NOTE on testNamedReturns).
@@ -149,7 +146,7 @@ func recoverEarlyReturn(fail bool) (p *int, err error) {
 }
 
 // The panics below do not return to the caller, or do so in a way that we do not model.
-func testNoRecover(fail bool, mu *sync.Mutex) {
+func testNoRecover(fail bool) {
 	print(*noRecover(fail))
 	print(*recoverAfterPanic(fail))
 	print(*recoverConditionalDefer(fail))
@@ -175,7 +172,10 @@ func testNoRecover(fail bool, mu *sync.Mutex) {
 	print(*recoverTwice(fail))
 	print(*recoverOtherDeferSetsResult(fail))
 	print(*recoverShadowed(fail))
-	print(*recoverWithUnlock(fail, mu)) //want "returned from `recoverWithUnlock.*` via named return `p`"
+	print(*recoverShadowedNil(fail))
+	print(*recoverInLoop(fail))
+	print(*recoverOtherDeferPanics(fail))
+	print(*recoverOtherDeferSetsAlias(fail))
 }
 
 func noRecover(fail bool) (p *int) {
@@ -405,9 +405,46 @@ func recoverShadowed(fail bool) (p *int) {
 	return new(int)
 }
 
-func recoverWithUnlock(fail bool, mu *sync.Mutex) (p *int) {
-	mu.Lock()
-	defer mu.Unlock()
+func recoverShadowedNil(fail bool) (p *int) {
+	nil := any("failed")
+	defer func() {
+		if recover() == nil {
+			p = new(int)
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+// The second deferred call sets the result, since the first one already recovered from the panic.
+func recoverInLoop(fail bool) (p *int) {
+	for range 2 {
+		defer func() {
+			if recover() == nil {
+				p = new(int)
+			}
+		}()
+	}
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func recoverOtherDeferPanics(fail bool) (p *int) {
+	defer func() { panic("failed") }()
+	defer func() { recover() }()
+	if fail {
+		panic("failed")
+	}
+	return new(int)
+}
+
+func recoverOtherDeferSetsAlias(fail bool) (p *int) {
+	ptr := &p
+	defer func() { *ptr = new(int) }()
 	defer func() { recover() }()
 	if fail {
 		panic("failed")
