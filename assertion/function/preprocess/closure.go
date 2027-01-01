@@ -40,24 +40,21 @@ func (p *Preprocessor) inlineClosureAssignments(graph *cfg.CFG, decl *ast.FuncDe
 	if len(calls) == 0 {
 		return
 	}
+	// Store one reference to the validated body per call. Expanding the list of
+	// statements here would multiply the CFG size by the number of assignments.
 	for _, block := range graph.Blocks {
-		var nodes []ast.Node
-		start := 0
 		for i, node := range block.Nodes {
 			stmt, ok := node.(*ast.ExprStmt)
 			if !ok {
 				continue
 			}
 			call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
-			if !ok || calls[call.Lparen] == nil {
+			if !ok {
 				continue
 			}
-			nodes = append(nodes, block.Nodes[start:i]...)
-			nodes = append(nodes, calls[call.Lparen]...)
-			start = i + 1
-		}
-		if start > 0 {
-			block.Nodes = append(nodes, block.Nodes[start:]...)
+			if body := calls[call.Lparen]; body != nil {
+				block.Nodes[i] = body
+			}
 		}
 	}
 }
@@ -65,8 +62,11 @@ func (p *Preprocessor) inlineClosureAssignments(graph *cfg.CFG, decl *ast.FuncDe
 // closureCalls resolves synchronous calls to local closures by call position.
 // StaticCallee handles both direct calls and calls through a known function value.
 // A go or defer instruction does not perform the writes at the call site.
-func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos][]ast.Node {
-	calls := make(map[token.Pos][]ast.Node)
+func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos]*ast.BlockStmt {
+	calls := make(map[token.Pos]*ast.BlockStmt)
+	// Validate each body once. Only the syntax is shared across calls, since
+	// the values of the captured variables can change between them.
+	bodies := make(map[*ssa.Function]*ast.BlockStmt)
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			switch instr := instr.(type) {
@@ -81,12 +81,13 @@ func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos][]ast.Node {
 				if callee == nil || callee.Parent() != fn || len(callee.FreeVars) == 0 {
 					continue
 				}
-				lit, ok := callee.Syntax().(*ast.FuncLit)
+				body, ok := bodies[callee]
 				if !ok {
-					continue
+					body = p.closureBody(callee)
+					bodies[callee] = body
 				}
-				if writes := p.closureAssignments(lit); len(writes) > 0 {
-					calls[instr.Pos()] = writes
+				if body != nil {
+					calls[instr.Pos()] = body
 				}
 			}
 		}
@@ -94,14 +95,14 @@ func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos][]ast.Node {
 	return calls
 }
 
-// closureAssignments accepts only straight-line assignments to captured variables.
+// closureBody accepts only straight-line assignments to captured variables.
 // Parameters, results and closure-local declarations would need separate bindings
 // for each invocation. Preserve the whole sequence or skip it entirely.
-func (p *Preprocessor) closureAssignments(lit *ast.FuncLit) []ast.Node {
-	if lit.Type.Params.NumFields() != 0 || lit.Type.Results.NumFields() != 0 {
+func (p *Preprocessor) closureBody(callee *ssa.Function) *ast.BlockStmt {
+	lit, ok := callee.Syntax().(*ast.FuncLit)
+	if !ok || lit.Type.Params.NumFields() != 0 || lit.Type.Results.NumFields() != 0 {
 		return nil
 	}
-	var writes []ast.Node
 	for _, stmt := range lit.Body.List {
 		assign, ok := stmt.(*ast.AssignStmt)
 		if !ok || assign.Tok != token.ASSIGN {
@@ -122,7 +123,6 @@ func (p *Preprocessor) closureAssignments(lit *ast.FuncLit) []ast.Node {
 				return nil
 			}
 		}
-		writes = append(writes, assign)
 	}
-	return writes
+	return lit.Body
 }

@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/guard"
@@ -715,6 +716,11 @@ func lenOffsetArg(pass *analysishelper.EnhancedPass, expr ast.Expr) (ast.Expr, i
 		}
 		expr = ast.Unparen(bin.X)
 	}
+	// Only a direct call can match here. Avoid an AST walk for plain assignments,
+	// which can occur many times when a closure is called repeatedly.
+	if _, ok := expr.(*ast.CallExpr); !ok {
+		return nil, 0
+	}
 	if lenArgs := extractLenArgs(expr, false /* allowNested */); len(lenArgs) == 1 {
 		return lenArgs[0], k
 	}
@@ -795,6 +801,24 @@ func guardExpr(rootNode *RootAssertionNode, expr TrackableExpr, nonce guard.Nonc
 	}
 }
 
+// blockNodes visits statements in execution order, including the assignments
+// in each shared closure body. These can invalidate guards from earlier statements.
+func blockNodes(block *cfg.Block) iter.Seq[ast.Node] {
+	return func(yield func(ast.Node) bool) {
+		for _, node := range block.Nodes {
+			if body, ok := node.(*ast.BlockStmt); ok {
+				for _, stmt := range body.List {
+					if !yield(stmt) {
+						return
+					}
+				}
+			} else if !yield(node) {
+				return
+			}
+		}
+	}
+}
+
 // genInitialRichCheckEffects computes an initial array of RichCheckEffect slices for each block,
 // not doing any propagation over the CFG except for within each block to track nodes
 // that create RichCheckEffects (such as `v, ok := mp[k]`) and make sure it isn't invalidated
@@ -815,8 +839,7 @@ func genInitialRichCheckEffects(graph *cfg.CFG, functionContext FunctionContext)
 	rootNode := newRootAssertionNode(nonceGenerator.GetExprNonceMap(), functionContext)
 	for i, block := range graph.Blocks {
 		var richCheckEffects []RichCheckEffect
-		for _, node := range block.Nodes {
-
+		for node := range blockNodes(block) {
 			// invalidate any richCheckEffects that this node invalidates
 			for j, effect := range richCheckEffects {
 				if effect.isInvalidatedBy(node) {
@@ -994,7 +1017,7 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 				// 			predRichCheckEffects = mergeSlices(false, predRichCheckEffects, currBlocks[predNum])
 				// 		}
 
-				for _, node := range graph.Blocks[i].Nodes {
+				for node := range blockNodes(graph.Blocks[i]) {
 					// invalidate any richCheckEffects that this node invalidates
 					for j, effect := range predRichCheckEffects {
 						if effect.isInvalidatedBy(node) {

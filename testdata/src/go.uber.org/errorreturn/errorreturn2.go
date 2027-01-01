@@ -420,6 +420,33 @@ func testClosureAssignments() {
 	_ = x.f
 }
 
+func testRepeatedClosureWrites() {
+	var x, y, zero *S
+	src := &S{}
+	reset := func() {
+		x = src
+		y = zero
+	}
+	reset()
+	_ = x.f
+	_ = y.f //want "unassigned variable `zero`"
+
+	// The same assignments must use the captures' values at the second call.
+	src, zero = nil, &S{}
+	reset()
+	_ = x.f //want "accessed field"
+	_ = y.f
+}
+
+func testOverwrittenClosureWrite() {
+	var s *S
+	var x *int
+	read := func() { x = s.f } //want "unassigned variable `s`"
+	read()
+	x = new(int) // Overwriting x doesn't prevent the dereference in read.
+	_ = *x
+}
+
 func testUnresolvedClosure(cond bool) {
 	var x *S
 	set := func() { x = &S{} }
@@ -434,6 +461,15 @@ func testAsyncClosure() {
 	var x *S
 	go func() { x = &S{} }()
 	_ = x.f //want "unassigned variable `x`"
+}
+
+func testClosureInvalidatesGuard(i int) {
+	x, err := retSometimesNilPtrErr(i)
+	clearErr := func() { err = nil }
+	clearErr()
+	if err == nil {
+		_ = *x //want "dereferenced"
+	}
 }
 
 func testRepeatedClosureGuards(i int) {
