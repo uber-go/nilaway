@@ -66,7 +66,7 @@ func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos]*ast.BlockSt
 	calls := make(map[token.Pos]*ast.BlockStmt)
 	// Validate each body once. Only the syntax is shared across calls, since
 	// the values of the captured variables can change between them.
-	bodies := make(map[*ssa.Function]*ast.BlockStmt)
+	bodies := make(map[*ssa.MakeClosure]*ast.BlockStmt)
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			switch instr := instr.(type) {
@@ -78,13 +78,14 @@ func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos]*ast.BlockSt
 				}
 			case *ssa.Call:
 				callee := instr.Call.StaticCallee()
-				if callee == nil || callee.Parent() != fn || len(callee.FreeVars) == 0 {
+				closure, ok := instr.Call.Value.(*ssa.MakeClosure)
+				if callee == nil || callee.Parent() != fn || !ok {
 					continue
 				}
-				body, ok := bodies[callee]
+				body, ok := bodies[closure]
 				if !ok {
-					body = p.closureBody(callee)
-					bodies[callee] = body
+					body = p.closureBody(callee, closure)
+					bodies[closure] = body
 				}
 				if body != nil {
 					calls[instr.Pos()] = body
@@ -98,7 +99,7 @@ func (p *Preprocessor) closureCalls(fn *ssa.Function) map[token.Pos]*ast.BlockSt
 // closureBody accepts only straight-line assignments to captured variables.
 // Parameters, results and closure-local declarations would need separate bindings
 // for each invocation. Preserve the whole sequence or skip it entirely.
-func (p *Preprocessor) closureBody(callee *ssa.Function) *ast.BlockStmt {
+func (p *Preprocessor) closureBody(callee *ssa.Function, closure *ssa.MakeClosure) *ast.BlockStmt {
 	lit, ok := callee.Syntax().(*ast.FuncLit)
 	if !ok || lit.Type.Params.NumFields() != 0 || lit.Type.Results.NumFields() != 0 {
 		return nil
@@ -126,15 +127,17 @@ func (p *Preprocessor) closureBody(callee *ssa.Function) *ast.BlockStmt {
 	}
 	// A call on the right-hand side can undo an earlier assignment. Don't
 	// inline just p = new(int) if a nested call could set p back to nil.
-	if hasHiddenWrites(callee, false) {
+	if hasHiddenWrites(callee, closure) {
 		return nil
 	}
 	return lit.Body
 }
 
 // hasHiddenWrites checks calls in the assignment body and at most one level
-// of nested closures. Only the outer body's assignments are inlined.
-func hasHiddenWrites(fn *ssa.Function, nested bool) bool {
+// of nested closures. Only the outer body's assignments are inlined. For
+// a nested call, outer is nil and the enclosing bindings are checked by the caller.
+func hasHiddenWrites(fn *ssa.Function, outer *ssa.MakeClosure) bool {
+	nested := outer == nil
 	hasCall := false
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
@@ -156,47 +159,58 @@ func hasHiddenWrites(fn *ssa.Function, nested bool) bool {
 				}
 				hasCall = true
 				target := call.StaticCallee()
-				if target == nil || passesCallback(call) {
+				if target == nil {
 					return true
 				}
-				if target.Parent() == fn && (nested || hasHiddenWrites(target, true)) {
+				if target.Parent() == fn && (nested || hasHiddenWrites(target, nil)) {
 					return true
 				}
 			}
 		}
 	}
-	return hasCall && exposesCaptureAddress(fn)
-}
-
-// Even a named helper can invoke a callback that writes a capture.
-func passesCallback(call *ssa.CallCommon) bool {
-	for _, arg := range call.Args {
-		if boxed, ok := arg.(*ssa.MakeInterface); ok {
-			arg = boxed.X
+	if !hasCall {
+		return false
+	}
+	// The same captured location is a free variable in the body and a
+	// binding in the caller. An alias or callback may have been created
+	// on either side, even before the closure was defined.
+	for i, v := range fn.FreeVars {
+		if addressEscapes(v, nil) {
+			return true
 		}
-		if _, callback := arg.Type().Underlying().(*types.Signature); callback {
+		if outer != nil && addressEscapes(outer.Bindings[i], outer) {
 			return true
 		}
 	}
 	return false
 }
 
-// A free variable in SSA is the address of a capture. Allow loads, direct
-// assignments and closure bindings checked at their call sites. Other uses
-// can expose the address to a write, e.g. reset(&p).
-func exposesCaptureAddress(fn *ssa.Function) bool {
-	for _, v := range fn.FreeVars {
-		for _, ref := range *v.Referrers() {
-			switch ref := ref.(type) {
-			case *ssa.UnOp, *ssa.MakeClosure:
+// Loads and direct assignments don't pass the address on. Another closure
+// can expose it to a helper unless all its uses are direct calls.
+func addressEscapes(addr ssa.Value, outer *ssa.MakeClosure) bool {
+	for _, ref := range *addr.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.UnOp:
+			continue
+		case *ssa.Store:
+			if ref.Addr == addr {
 				continue
-			case *ssa.Store:
-				if ref.Addr == v {
-					continue
-				}
 			}
-			return true
+		case *ssa.MakeClosure:
+			if ref == outer || onlyCalledDirectly(ref) {
+				continue
+			}
 		}
+		return true
 	}
 	return false
+}
+
+func onlyCalledDirectly(closure *ssa.MakeClosure) bool {
+	for _, ref := range *closure.Referrers() {
+		if call, ok := ref.(*ssa.Call); !ok || call.Call.Value != closure {
+			return false
+		}
+	}
+	return true
 }

@@ -493,6 +493,63 @@ func testNestedClosureWriteThroughArgument() {
 	_ = n
 }
 
+func testClosureHelperWithCapturedAlias() {
+	var p *int
+	var n int
+	ptr := &p
+	func() {
+		p = new(int)
+		n = clearThroughPointer(ptr)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+type resetHolder struct{ reset func() }
+
+func invokeReset(h resetHolder) int {
+	h.reset()
+	return 0
+}
+
+func testClosureHelperWithCapturedCallback() {
+	var p *int
+	var n int
+	h := resetHolder{reset: func() { p = nil }}
+	func() {
+		p = new(int)
+		n = invokeReset(h)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithInlineCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeReset(resetHolder{reset: func() { p = nil }})
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func readPointer(p *int) int { return *p }
+
+func testClosureHelperWithDirectSibling() {
+	var p *int
+	var n int
+	clearP := func() { p = nil }
+	func() {
+		p = new(int)
+		n = readPointer(p)
+	}()
+	_ = *p // clearP is not passed to readPointer.
+	clearP()
+	_ = n
+}
+
 func testNestedClosureWriteThroughAlias() {
 	var p *int
 	var n int
