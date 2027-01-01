@@ -19,6 +19,8 @@ values
 */
 package namedreturn
 
+import "unsafe"
+
 // testNamedReturns derefs the results of the functions below, making their consumed results
 // non-nil, so every return path yielding nil in a consumed result is reported here.
 // NOTE: this caller is intentionally declared BEFORE the producing functions: inference processes
@@ -331,4 +333,101 @@ func retsNonnilNilableWithErr9(x *int, y *int, cond bool) (r0 *int, r1 *int, e e
 	}
 	// here - two different flows result in a nilable or non-nil value for e
 	return // (error is reported for `r0` at the deref of the result)
+}
+
+// Only a deferred call that recovers and returns can expose a nil named result.
+func testDeferredReturns() {
+	print(*deferWithoutRecover())
+	print(*deferChecksPointer())
+	print(*deferChecksLocal())
+	print(*recoverChecksNil())
+	print(*recoverChecksValue())
+	print(*recoverChecksOtherVariable())
+	print(*recoverCallsClosure())
+	print(*recoverCreatesClosure()) //want "returned from `recoverCreatesClosure.*` via named return `p`"
+	print(*recoverUsesSizeof())     //want "returned from `recoverUsesSizeof.*` via named return `p`"
+}
+
+func deferWithoutRecover() (p *int) {
+	defer func() { p = nil }()
+	panic("failed")
+}
+
+func deferChecksPointer() (p *int) {
+	defer func() {
+		if p != nil {
+			p = nil
+		}
+	}()
+	panic("failed")
+}
+
+func deferChecksLocal() (p *int) {
+	defer func() {
+		if q := p; q != nil {
+			p = nil
+		}
+	}()
+	panic("failed")
+}
+
+// These handlers recover, but the condition is false on the panic path.
+func recoverChecksNil() (p *int) {
+	defer func() {
+		if recover() == nil {
+			p = nil
+		}
+	}()
+	p = new(int)
+	panic("failed")
+}
+
+func recoverChecksValue() (p *int) {
+	defer func() {
+		if recover() != "failed" {
+			p = nil
+		}
+	}()
+	p = new(int)
+	panic("failed")
+}
+
+func recoverChecksOtherVariable() (p *int) {
+	var err error
+	defer func() {
+		if r := recover(); err != nil {
+			_, p = r, nil
+		}
+	}()
+	p = new(int)
+	panic("failed")
+}
+
+func recoverCallsClosure() (p *int) {
+	defer func() {
+		if recover() != nil {
+			_ = func() int { panic("again") }()
+		}
+	}()
+	panic("failed")
+}
+
+func panicAgain() int { panic("again") }
+
+func recoverCreatesClosure() (p *int) {
+	defer func() {
+		if nil != recover() {
+			_ = func() { panicAgain() }
+		}
+	}()
+	panic("failed")
+}
+
+func recoverUsesSizeof() (p *int) {
+	defer func() {
+		if recover() != nil {
+			_ = unsafe.Sizeof(panicAgain())
+		}
+	}()
+	panic("failed")
 }
