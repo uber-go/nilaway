@@ -447,6 +447,116 @@ func testOverwrittenClosureWrite() {
 	_ = *x
 }
 
+func testNestedClosureWrite() {
+	var p *int
+	var n int
+	f := func() {
+		p = new(int)
+		n = func() int {
+			p = nil
+			return 0
+		}()
+	}
+	f()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testStoredClosureWriteOnRHS() {
+	var p *int
+	var n int
+	clearP := func() int {
+		p = nil
+		return 0
+	}
+	func() {
+		p = new(int)
+		n = clearP()
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func clearThroughPointer(ptr **int) int {
+	*ptr = nil
+	return 0
+}
+
+func testNestedClosureWriteThroughArgument() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = clearThroughPointer(&p)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testNestedClosureWriteThroughAlias() {
+	var p *int
+	var n int
+	ptr := &p
+	func() {
+		p = new(int)
+		n = func() int {
+			*ptr = nil
+			return 0
+		}()
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testNestedClosureWriteThroughCallback() {
+	var p *int
+	var n int
+	clearP := func() { p = nil }
+	func() {
+		p = new(int)
+		n = func(cb any) int {
+			cb.(func())()
+			return 0
+		}(clearP)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testReadOnlyClosureOnRHS(msg string) {
+	var p *int
+	var err error
+	func() {
+		p = new(int)
+		err = func() error {
+			if *p == len(msg) {
+				return NewError(msg)
+			}
+			return nil
+		}()
+	}()
+	_ = *p
+	_ = err
+}
+
+func testClosureAfterReceive(done <-chan struct{}) {
+	var p *int
+	set := func() { p = new(int) }
+	<-done
+	set()
+	_ = *p
+}
+
+func testClosureWithIndirectWrite() {
+	var p *int
+	ptr := &p
+	func() {
+		p = new(int)
+		*ptr = nil
+	}()
+	_ = *p //want "dereferenced"
+}
+
 func testUnresolvedClosure(cond bool) {
 	var x *S
 	set := func() { x = &S{} }

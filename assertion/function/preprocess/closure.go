@@ -124,5 +124,79 @@ func (p *Preprocessor) closureBody(callee *ssa.Function) *ast.BlockStmt {
 			}
 		}
 	}
+	// A call on the right-hand side can undo an earlier assignment. Don't
+	// inline just p = new(int) if a nested call could set p back to nil.
+	if hasHiddenWrites(callee, false) {
+		return nil
+	}
 	return lit.Body
+}
+
+// hasHiddenWrites checks calls in the assignment body and at most one level
+// of nested closures. Only the outer body's assignments are inlined.
+func hasHiddenWrites(fn *ssa.Function, nested bool) bool {
+	hasCall := false
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			switch instr := instr.(type) {
+			case *ssa.Store:
+				if !nested {
+					continue
+				}
+				// A nested assignment can write a capture directly, through
+				// a parameter, or through a pointer loaded from a variable.
+				switch instr.Addr.(type) {
+				case *ssa.FreeVar, *ssa.Parameter, *ssa.UnOp:
+					return true
+				}
+			case ssa.CallInstruction:
+				call := instr.Common()
+				if _, builtin := call.Value.(*ssa.Builtin); builtin {
+					continue
+				}
+				hasCall = true
+				target := call.StaticCallee()
+				if target == nil || passesCallback(call) {
+					return true
+				}
+				if target.Parent() == fn && (nested || hasHiddenWrites(target, true)) {
+					return true
+				}
+			}
+		}
+	}
+	return hasCall && exposesCaptureAddress(fn)
+}
+
+// Even a named helper can invoke a callback that writes a capture.
+func passesCallback(call *ssa.CallCommon) bool {
+	for _, arg := range call.Args {
+		if boxed, ok := arg.(*ssa.MakeInterface); ok {
+			arg = boxed.X
+		}
+		if _, callback := arg.Type().Underlying().(*types.Signature); callback {
+			return true
+		}
+	}
+	return false
+}
+
+// A free variable in SSA is the address of a capture. Allow loads, direct
+// assignments and closure bindings checked at their call sites. Other uses
+// can expose the address to a write, e.g. reset(&p).
+func exposesCaptureAddress(fn *ssa.Function) bool {
+	for _, v := range fn.FreeVars {
+		for _, ref := range *v.Referrers() {
+			switch ref := ref.(type) {
+			case *ssa.UnOp, *ssa.MakeClosure:
+				continue
+			case *ssa.Store:
+				if ref.Addr == v {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
