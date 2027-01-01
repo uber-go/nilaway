@@ -52,7 +52,7 @@ func (p *Preprocessor) inlineRecoveringDefer(graph *cfg.CFG, funcDecl *ast.FuncD
 		return
 	}
 	deferStmt, funcLit := p.recoveringDefer(graph, results)
-	if deferStmt == nil {
+	if deferStmt == nil || funcLit == nil {
 		return
 	}
 
