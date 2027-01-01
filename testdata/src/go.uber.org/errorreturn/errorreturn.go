@@ -1181,3 +1181,87 @@ func callRetTypedErrVar() {
 		print(*ptr)
 	}
 }
+
+// Recovery returns the current values of the named results, even though
+// the only explicit return supplies a non-nil pointer.
+func recoverWithError(fail bool) (p *int, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("failed")
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
+func recoverWithValues(fail bool) (before, during, unset *int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			during = new(int)
+			err = fmt.Errorf("failed: %v", r)
+		}
+	}()
+	before = new(int)
+	if fail {
+		panic("failed")
+	}
+	return before, new(int), new(int), nil
+}
+
+func repanic(fail bool) (p *int, err error) {
+	defer func() {
+		if recover() != nil {
+			panic("failed again")
+		}
+	}()
+	if fail {
+		panic("failed")
+	}
+	return new(int), nil
+}
+
+// The panic happens before the deferred function is registered.
+func panicBeforeDefer(fail bool) (p *int, err error) {
+	if fail {
+		panic("failed")
+	}
+	defer func() {
+		if recover() != nil {
+			err = errors.New("failed")
+		}
+	}()
+	return new(int), nil
+}
+
+// A blank result cannot be read as a variable on recovery.
+func recoverWithBlankResult(failed *bool) (_ error) {
+	defer func() {
+		if recover() != nil {
+			*failed = true
+		}
+	}()
+	panic("failed")
+}
+
+func testRecoveredResults() {
+	p, _ := recoverWithError(true)
+	_ = *p //want "result 0 of `recoverWithError.*` lacking guarding"
+
+	q, err := recoverWithError(false)
+	if err == nil {
+		_ = *q
+	}
+
+	before, during, unset, _ := recoverWithValues(true)
+	_ = *before
+	_ = *during
+	_ = *unset //want "result 2 of `recoverWithValues.*` lacking guarding"
+
+	r, _ := repanic(false)
+	_ = *r
+
+	s, _ := panicBeforeDefer(false)
+	_ = *s
+}

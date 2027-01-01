@@ -49,6 +49,9 @@ func (p *Preprocessor) CFG(graph *cfg.CFG, funcDecl *ast.FuncDecl) *cfg.CFG {
 	// the copied graph instead.
 	graph = copyGraph(graph)
 
+	// Check defer registration in the original entry block before splitting it.
+	p.addRecoveryReturns(graph, funcDecl)
+
 	// Important: add all new blocks to the end, don't try to "move around" any existing blocks
 	// because they're all referenced by index!
 
