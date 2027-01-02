@@ -192,6 +192,36 @@ func testLoopErrorGuardWithTypeSwitch() {
 	}
 }
 
+func testLoopSavedResultDeclaration() {
+	saved := new(int)
+	var err error
+	for i := 0; i < 3; i++ {
+		var value = saved
+		if i < 2 {
+			value, err = retPtrAndErr2(i)
+			if i == 0 {
+				saved = value
+			}
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
+func testLoopFreshResultDeclaration() {
+	var err error
+	for i := 0; i < 3; i++ {
+		var value = new(int)
+		if i < 2 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err == nil {
+			_ = *value
+		}
+	}
+}
+
 func testLoopErrorGuardWithDeclaration() int {
 	value := new(int)
 	for i := 0; i < 3; i++ {

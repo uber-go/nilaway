@@ -97,11 +97,15 @@ func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
 		}
 		return false
 	}
-	// A declaration inside a loop resets the error even without an initializer.
+	// A declaration can reset the error or restore a saved result on each iteration.
 	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
 		errObject := f.root.ObjectOf(f.errIdent)
-		for _, name := range spec.Names {
+		for i, name := range spec.Names {
 			if errObject != nil && f.root.ObjectOf(name) == errObject {
+				return true
+			}
+			if len(spec.Names) == len(spec.Values) && exprMatchesTrackableExpr(f.root, name, f.ret) &&
+				parseExpr(f.root, spec.Values[i]) != nil {
 				return true
 			}
 		}
