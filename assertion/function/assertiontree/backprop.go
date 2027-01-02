@@ -270,14 +270,22 @@ func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars 
 	return false
 }
 
-// markMapKeyReassignments records, on every pending consumer below a map index node, that the
-// node's key may have been reassigned by node. Backpropagation visits node after the consumers
+// markMapKeyReassignments records, on every pending consumer below an index node, that the
+// node's index may have been reassigned by node. Backpropagation visits node after the consumers
 // it affects (they are later in the program), so when backpropagation later reaches a `delete`
 // of that entry, matchRemovedEntry can tell that the read's key value may differ from the value
 // at removal time and must not be matched against the deletion. Consumers created later in
 // backpropagation (reads earlier in the program, before this assignment) are not marked, and
 // merging intersects the recorded variables, so a reassignment on only one branch does not
 // exempt a read that is of the deleted entry on the other branch.
+//
+// The index nodes leading to a map read count too, not only the map's own key: in `ms[i]["x"]`,
+// where `ms` is a `[]map[string]*int`, reassigning `i` means the read is of a different map
+// than an earlier `clear(ms[i])` or `delete(ms[i], "x")` removed, so the slice or array index
+// nodes since the previous map read are recorded alongside the map's key. Index nodes below
+// the innermost map read (the `len(m)-1` in `m["x"][len(m)-1]`) only index the removed value
+// and must not exempt its consumers, and only a reassignment of the index expression itself
+// counts: writing an element (`ms[0] = ...`) does not change `len(ms)-1`.
 //
 // Only direct assignments visible in this function's CFG are recorded: assignments (including
 // compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
@@ -309,20 +317,129 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 		return
 	}
 
-	var walk func(node AssertionNode)
-	walk = func(node AssertionNode) {
+	// leading holds the slice or array index nodes seen since the last map read; they select
+	// the map the next map index reads. A map read starts a new chain, so indices below it
+	// belong to the next map access only (and a removal of an outer entry cannot be exempted
+	// by them).
+	var walk func(node AssertionNode, leading []*indexAssertionNode)
+	walk = func(node AssertionNode, leading []*indexAssertionNode) {
 		for _, child := range node.Children() {
-			if indexChild, ok := child.(*indexAssertionNode); ok &&
-				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) &&
-				keyMayChange(rootNode, indexChild.index, targetLocations) {
-				if vars := varsInExpr(rootNode, indexChild.index); len(vars) > 0 {
+			indexChild, isIndex := child.(*indexAssertionNode)
+			if isIndex && typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) {
+				if vars := reassignedIndexVars(rootNode, indexChild, leading, targets, targetLocations); len(vars) > 0 {
 					addReassignedMapKeyVars(child, vars)
 				}
+				walk(child, nil)
+				continue
 			}
-			walk(child)
+			if isIndex {
+				next := make([]*indexAssertionNode, len(leading)+1)
+				copy(next, leading)
+				next[len(leading)] = indexChild
+				walk(child, next)
+				continue
+			}
+			walk(child, leading)
 		}
 	}
-	walk(rootNode)
+	walk(rootNode, nil)
+}
+
+// reassignedIndexVars returns the variables of a map index expression and of the slice or array
+// index expressions leading to it that an assignment may have changed. It is empty when none of
+// those index expressions may have changed.
+func reassignedIndexVars(
+	rootNode *RootAssertionNode,
+	mapIndex *indexAssertionNode,
+	leading []*indexAssertionNode,
+	targets, targetLocations []ast.Expr,
+) []*types.Var {
+	var vars []*types.Var
+	add := func(expr ast.Expr) {
+		for _, variable := range varsInExpr(rootNode, expr) {
+			if !slices.Contains(vars, variable) {
+				vars = append(vars, variable)
+			}
+		}
+	}
+	if keyMayChange(rootNode, mapIndex.index, targetLocations) {
+		add(mapIndex.index)
+	}
+	for _, index := range leading {
+		if leadingIndexMayChange(rootNode, index.index, targets) {
+			add(index.index)
+		}
+	}
+	return vars
+}
+
+// leadingIndexMayChange reports whether an assignment may have changed the value of a slice or
+// array index expression leading to a map read. It checks only locations that the assignment
+// actually writes (the destination and its addressable prefixes, excluding expressions evaluated
+// inside an index to select the destination, such as `h.k` in `other[h.k] = 1`).
+// Direct variable assignments match any variable occurring in the index expression. Compound
+// locations match either the exact location (e.g. `h.k` in `m[group][h.k]` or `ms[h.k]`) or
+// conservative aliasing for element values (`keys[0]` matches `keys[j]` via a shared `keys`
+// read), while never treating an element write (`ms[0] = ...`, `h.ms[0] = ...`, `m["idx"] = ...`)
+// as a change to a collection length or identity (`len(ms)-1`, `len(h.ms)-1`, outer `m["x"]`).
+// Compile-time-constant indices (`len(a)-1` for a fixed-size array, or `keys[1]` vs `keys[0]`)
+// are never treated as changed.
+func leadingIndexMayChange(rootNode *RootAssertionNode, index ast.Expr, targets []ast.Expr) bool {
+	if rootNode.Pass().TypesInfo.Types[index].Value != nil {
+		return false
+	}
+	locations := locationSubexprs(rootNode, index, nil)
+	variables := varsInExpr(rootNode, index)
+	for _, target := range targets {
+		written := ast.Unparen(target)
+		if ident, ok := written.(*ast.Ident); ok {
+			if variable, ok := rootNode.ObjectOf(ident).(*types.Var); ok && slices.Contains(variables, variable) {
+				return true
+			}
+			continue
+		}
+		for _, location := range locations {
+			if rootNode.eqStable(location, written) || sharesElementBase(rootNode, location, written) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sharesElementBase reports whether two locations (selector chains over index expressions)
+// may alias as element reads/writes (e.g. `keys[j]` or `keys[j].k` vs `keys[0]` or `keys[0].k`),
+// rejecting statically distinct constant indices such as `keys[1]` vs `keys[0]` and
+// interface-typed keys whose effective constant types differ (`"other"` vs `0`, `int32(0)` vs
+// `int64(0)`).
+func sharesElementBase(rootNode *RootAssertionNode, left, right ast.Expr) bool {
+	left = ast.Unparen(left)
+	right = ast.Unparen(right)
+	if rootNode.eqStable(left, right) {
+		return true
+	}
+	switch l := left.(type) {
+	case *ast.SelectorExpr:
+		r, ok := right.(*ast.SelectorExpr)
+		if !ok || !rootNode.eqStable(l.Sel, r.Sel) {
+			return false
+		}
+		return sharesElementBase(rootNode, l.X, r.X)
+	case *ast.IndexExpr:
+		r, ok := right.(*ast.IndexExpr)
+		if !ok || !rootNode.eqStable(l.X, r.X) {
+			return false
+		}
+		lcv, lok := rootNode.constExprValue(l.Index)
+		rcv, rok := rootNode.constExprValue(r.Index)
+		if lok && rok {
+			// Compare effective type and value so interface-keyed maps do not treat
+			// `"other"` and `0` or `int32(0)` and `int64(0)` as the same element.
+			return equalConstValues(lcv, rcv)
+		}
+		return true
+	}
+	return false
 }
 
 // addReassignedMapKeyVars adds vars to the ReassignedMapKeyVars of every consumer in the subtree

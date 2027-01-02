@@ -1784,3 +1784,280 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+// testClearSliceOfMapsReassignedIndex checks that reassigning the slice index after a `clear`
+// means the read is of a different map than the cleared one: the `clear(ms[i])` ran while `i`
+// was 0, so it removed an entry of ms[0], and the read is of ms[1].
+func testClearSliceOfMapsReassignedIndex() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	i := 0
+	if _, ok := ms[i]["x"]; ok {
+		clear(ms[i])
+		i = 1
+		print(*ms[i]["x"]) // safe: the cleared map was ms[0], the read is ms[1]
+	}
+}
+
+// testDeleteSliceOfMapsReassignedIndex is the `delete` form of the same scenario.
+func testDeleteSliceOfMapsReassignedIndex() {
+	ms := []map[string]*int{{"x": new(int), "y": new(int)}, {"x": new(int), "y": new(int)}}
+	i := 0
+	if _, ok := ms[i]["y"]; ok {
+		delete(ms[i], "y")
+		i = 1
+		print(*ms[i]["y"]) // safe: the deleted entry was ms[0]["y"], the read is ms[1]["y"]
+	}
+}
+
+// testClearSliceOfMapsUnchangedIndex is the control: without a reassignment of the slice index
+// the read is still reported after the clear.
+func testClearSliceOfMapsUnchangedIndex() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	i := 0
+	if _, ok := ms[i]["x"]; ok {
+		clear(ms[i])
+		print(*ms[i]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearArrayOfMapsReassignedIndex is the array form: an array index on the path to the map
+// is recorded the same way as a slice index.
+func testClearArrayOfMapsReassignedIndex() {
+	ms := [2]map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	i := 0
+	if _, ok := ms[i]["x"]; ok {
+		clear(ms[i])
+		i = 1
+		print(*ms[i]["x"]) // safe: the cleared map was ms[0], the read is ms[1]
+	}
+}
+
+// testDeleteOuterEntryArrayIndexInsideValue checks that an index inside a removed value does
+// not exempt the read: the reassignment marks `m` only through `len(m)-1`, below the map read,
+// which does not change which entry `m["x"]` is.
+func testDeleteOuterEntryArrayIndexInsideValue() {
+	m := map[string][2]*int{"x": {new(int), new(int)}}
+	if m["x"][len(m)-1] != nil {
+		delete(m, "x")
+		m["y"] = [2]*int{new(int), new(int)}
+		print(*m["x"][len(m)-1]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearOuterEntryArrayIndexInsideValue is the `clear` form of the same case.
+func testClearOuterEntryArrayIndexInsideValue() {
+	m := map[string][2]*int{"x": {new(int), new(int)}}
+	if m["x"][len(m)-1] != nil {
+		clear(m)
+		m["y"] = [2]*int{new(int), new(int)}
+		print(*m["x"][len(m)-1]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearSliceInMapReassignedIndex checks that a slice index below an outer map read is
+// recorded for the inner map access: the clear removed an entry of the map at index 0, the
+// read is of the map at index 1.
+func testClearSliceInMapReassignedIndex() {
+	m := map[string][]map[string]*int{
+		"group": {{"x": new(int)}, {"x": new(int)}},
+	}
+	i := 0
+	if _, ok := m["group"][i]["x"]; ok { //want "sliced into"
+		clear(m["group"][i]) //want "sliced into"
+		i = 1
+		// safe: the cleared map was m["group"][0], the read is m["group"][1]
+		print(*m["group"][i]["x"]) //want "sliced into"
+	}
+}
+
+// testDeleteMapEntryWithReassignedInnerIndexStillReported checks that the inner slice index does
+// not exempt a read from the removal of the outer entry: `delete(m, "group")` removes the whole
+// slice entry however `i` changes.
+func testDeleteMapEntryWithReassignedInnerIndexStillReported() {
+	m := map[string][]map[string]*int{
+		"group": {{"x": new(int)}, {"x": new(int)}},
+	}
+	i := 0
+	if m["group"][i]["x"] != nil { //want "sliced into"
+		delete(m, "group")
+		i = 1
+		print(*m["group"][i]["x"]) //want "nilable value sliced into" "nilable value dereferenced"
+	}
+}
+
+// testClearSliceLenIndexElementWrite checks that writing a slice element is not a reassignment
+// of `len(ms)-1`: the cleared map at index 1 is still nil.
+func testClearSliceLenIndexElementWrite() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	if ms[len(ms)-1]["x"] != nil {
+		clear(ms[len(ms)-1])
+		ms[0] = map[string]*int{"x": new(int)}
+		print(*ms[len(ms)-1]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteSliceLenIndexElementWrite is the `delete` form of the same case.
+func testDeleteSliceLenIndexElementWrite() {
+	ms := []map[string]*int{{"x": new(int), "y": new(int)}, {"x": new(int), "y": new(int)}}
+	if ms[len(ms)-1]["y"] != nil {
+		delete(ms[len(ms)-1], "y")
+		ms[0] = map[string]*int{"x": new(int), "y": new(int)}
+		print(*ms[len(ms)-1]["y"]) //want "nilable value dereferenced"
+	}
+}
+
+type sliceHolder struct {
+	ms []map[string]*int
+}
+
+// testClearSelectorReceiverElementWrite checks that writing an element through a selector receiver
+// (`h.ms[0] = ...`) does not count as changing `len(h.ms)-1`.
+func testClearSelectorReceiverElementWrite() {
+	h := sliceHolder{ms: []map[string]*int{{"x": new(int)}, {"x": new(int)}}}
+	if h.ms[len(h.ms)-1]["x"] != nil {
+		clear(h.ms[len(h.ms)-1])
+		h.ms[0] = map[string]*int{"x": new(int)}
+		print(*h.ms[len(h.ms)-1]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearIndexedMapElementWrite checks that a write to an element selected by a read-only key
+// expression (`other[h.k] = 1`) is not treated as reassigning `h.k`.
+func testClearIndexedMapElementWrite() {
+	m := map[string][2]map[string]*int{
+		"group": {{"x": new(int)}, {"x": new(int)}},
+	}
+	h := struct{ k int }{}
+	other := [2]int{}
+	if m["group"][h.k]["x"] != nil {
+		clear(m["group"][h.k])
+		other[h.k] = 1
+		print(*m["group"][h.k]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearAliasedElementIndexReassignment checks that reassigning an element of `keys` (`keys[j] = 1`)
+// is still conservatively treated as possibly changing `keys[0]`.
+func testClearAliasedElementIndexReassignment() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	keys := []int{0}
+	j := 0
+	if ms[keys[0]]["x"] != nil {
+		clear(ms[keys[0]])
+		keys[j] = 1
+		print(*ms[keys[0]]["x"]) // safe: keys[0] may now be 1
+	}
+}
+
+// testNestedMapOuterRemovalWithElementWrite checks that an outer `delete(m, "x")` is not exempted
+// by a write to `m["idx"]` that shares root variable `m` via `len(...)`.
+func testNestedMapOuterRemovalWithElementWrite() {
+	m := map[string][]map[string]*int{
+		"x":   {{"a": new(int)}, {"a": new(int)}},
+		"idx": {{"b": new(int)}},
+	}
+	if m["x"][len(m["idx"][0])-1]["a"] != nil { //want "sliced into" "sliced into"
+		delete(m, "x")
+		m["idx"] = []map[string]*int{{"b": new(int)}}
+		print(*m["x"][len(m["idx"][0])-1]["a"]) //want "nilable value sliced into"
+	}
+}
+
+// testClearDirectFieldIndexReassigned checks that directly writing an index struct field (`h.k = 1`)
+// still counts as changing `ms[h.k]`.
+func testClearDirectFieldIndexReassigned() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	h := struct{ k int }{}
+	if ms[h.k]["x"] != nil {
+		clear(ms[h.k])
+		h.k = 1
+		print(*ms[h.k]["x"]) // safe: the cleared map was ms[0], the read is ms[1]
+	}
+}
+
+// testClearDistinctConstantElementIndex checks that writing `keys[1]` does not exempt a read at
+// constant index `keys[0]`.
+func testClearDistinctConstantElementIndex() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	keys := []int{0, 0}
+	if ms[keys[0]]["x"] != nil {
+		clear(ms[keys[0]])
+		keys[1] = 1
+		print(*ms[keys[0]]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearConstantArrayLenIndex checks that reassigning an array `a = [2]int{1, 2}` does not
+// change the compile-time-constant index `len(a)-1`.
+func testClearConstantArrayLenIndex() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	a := [2]int{}
+	if ms[len(a)-1]["x"] != nil {
+		clear(ms[len(a)-1])
+		a = [2]int{1, 2}
+		print(*ms[len(a)-1]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearSiblingFieldWrite checks that writing a sibling field (`h.other = 1`) does not
+// count as reassigning `h.k` in `ms[h.k]`.
+func testClearSiblingFieldWrite() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	h := struct{ k, other int }{}
+	if ms[h.k]["x"] != nil {
+		clear(ms[h.k])
+		h.other = 1
+		print(*ms[h.k]["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearNestedSiblingFieldWrite checks that writing a nested sibling field does not count
+// as reassigning the nested key field read by the index.
+func testClearNestedSiblingFieldWrite() {
+	ms := []map[int]*int{{0: new(int)}, {0: new(int)}}
+	inner := struct{ k, other int }{}
+	h := struct{ inner *struct{ k, other int } }{inner: &inner}
+	if ms[h.inner.k][0] != nil {
+		clear(ms[h.inner.k])
+		h.inner.other = 1
+		print(*ms[h.inner.k][0]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearElementSiblingFieldWrite checks that writing a sibling field of an indexed struct
+// element does not count as reassigning the field used as the index. NilAway does not track
+// map reads indexed by `keys[0].k` (the index is not a field selector chain), so this stays
+// quiet regardless of the write.
+func testClearElementSiblingFieldWrite() {
+	ms := []map[int]*int{{0: new(int)}, {0: new(int)}}
+	keys := []struct{ k, other int }{{k: 0}}
+	if ms[keys[0].k][0] != nil {
+		clear(ms[keys[0].k])
+		keys[0].other = 1
+		print(*ms[keys[0].k][0]) // safe: not tracked
+	}
+}
+
+// testClearInterfaceMapDistinctKeyType checks that writing a string key to an interface-keyed
+// map does not count as reassigning an integer key entry.
+func testClearInterfaceMapDistinctKeyType() {
+	ms := []map[int]*int{{0: new(int)}, {0: new(int)}}
+	keys := map[any]int{0: 0}
+	if ms[keys[0]][0] != nil {
+		clear(ms[keys[0]])
+		keys["other"] = 1
+		print(*ms[keys[0]][0]) //want "nilable value dereferenced"
+	}
+}
+
+// testClearInterfaceMapDistinctIntTypes checks that interface-keyed map entries with distinct
+// dynamic integer types (`int32(0)` vs `int64(0)`) are not treated as aliasing.
+func testClearInterfaceMapDistinctIntTypes() {
+	ms := []map[int]*int{{0: new(int)}, {0: new(int)}}
+	keys := map[any]int{int32(0): 0}
+	if ms[keys[int32(0)]][0] != nil {
+		clear(ms[keys[int32(0)]])
+		keys[int64(0)] = 1
+		print(*ms[keys[int32(0)]][0]) //want "nilable value dereferenced"
+	}
+}

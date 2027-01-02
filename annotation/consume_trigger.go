@@ -2051,13 +2051,15 @@ func (u *UseAsErrorRetWithNilabilityUnknown) customPos() (token.Pos, bool) {
 // IsSliceWrite is true if Expr is a slice that is only indexed to assign to the element, e.g.,
 // `s[i] = x`. Like GuardMatched, it is true only if it holds along every path.
 //
-// ReassignedMapKeyVars holds the variables occurring in the key expression of an enclosing map
-// index access (e.g., `k` in `m[k]`, or `h` in `m[h.k]`) that were assigned between the current
-// point in backpropagation and the consumption, on every path. It exists so that a `delete`
-// earlier in the program is not matched against a read whose key was reassigned after the
-// deletion: `delete(m, k); k = "y"; *m[k]` reads a different entry than the one removed, even
-// though the key variable is the same. Like GuardMatched, a variable is present only if the
-// assignment occurs along every path, so merging intersects these sets.
+// ReassignedMapKeyVars holds the variables occurring in the index expression of an enclosing
+// index access — the key of a map (`k` in `m[k]`, or `h` in `m[h.k]`) and the index of a slice
+// or array on the path to it (`i` in `ms[i]["x"]`) — that were assigned between the current
+// point in backpropagation and the consumption, on every path. It exists so that a `delete` or
+// `clear` earlier in the program is not matched against a read whose key or index was
+// reassigned after the removal: `delete(m, k); k = "y"; *m[k]` reads a different entry than the
+// one removed, and in `clear(ms[i]); i = 1; *ms[i]["x"]` the read is of a different map. Like
+// GuardMatched, a variable is present only if the assignment occurs along every path, so
+// merging intersects these sets.
 //
 // nonnil(Guards)
 type ConsumeTrigger struct {
