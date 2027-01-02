@@ -66,6 +66,13 @@ func backpropAcrossNode(rootNode *RootAssertionNode, node ast.Node) error {
 	rootNode.functionContext.nilAssumptions.stripOnWrite(rootNode, node)
 	markMapKeyReassignments(rootNode, node)
 	switch n := node.(type) {
+	case *ast.BlockStmt:
+		// The preprocessor shares a straight-line closure body across its calls.
+		for _, stmt := range slices.Backward(n.List) {
+			if err := backpropAcrossNode(rootNode, stmt); err != nil {
+				return err
+			}
+		}
 	case *ast.ParenExpr:
 		return backpropAcrossNode(rootNode, n.X)
 	case *ast.ReturnStmt:
@@ -941,12 +948,38 @@ func backpropAcrossTypeSwitch(rootNode *RootAssertionNode, lhs *ast.Ident, rhs a
 	return nil
 }
 
+// untrackedLocal reports whether a write targets a local variable with no pending
+// assertions on the variable or any of its fields or elements. Struct initialization
+// checks can produce additional field information, so leave those on the full path.
+func (r *RootAssertionNode) untrackedLocal(expr ast.Expr) bool {
+	id, ok := expr.(*ast.Ident)
+	if !ok || r.functionContext.functionConfig.EnableStructInitCheck || r.functionContext.functionConfig.EnableStructInitV2 {
+		return false
+	}
+	v, ok := r.Pass().TypesInfo.Uses[id].(*types.Var)
+	if !ok || v.Kind() != types.LocalVar {
+		return false
+	}
+	for _, child := range r.Children() {
+		if variable, ok := child.(*varAssertionNode); ok && variable.decl == v {
+			return false
+		}
+	}
+	return true
+}
+
 // backpropAcrossOneToOneAssignment handles normal one-to-one assignment (e.g, "var a *int = b", or
 // "var a, b, c *int = d, e, f"), it is designed to be called from backpropAcrossAssignment as a
 // finer-grained handler for one-to-one normal assignments.
 // nonnil(lhs, rhs)
 func backpropAcrossOneToOneAssignment(rootNode *RootAssertionNode, lhs, rhs []ast.Expr) error {
 	n := len(lhs)
+	// Repeated closure calls can overwrite the same locals many times. Skip
+	// building paths for unused writes, but preserve assignment consumers and
+	// the caller's checks for computations on both sides of the assignment.
+	if n == 1 && rootNode.untrackedLocal(lhs[0]) {
+		return addAssignmentConsumers(rootNode, lhs, rhs)
+	}
 
 	// precompute the parses of all LHS expressions - we'll need them
 	parsedLHS := make([][]AssertionNode, n)
@@ -1166,7 +1199,14 @@ buildShadowMask:
 		rootNode.addSliceResultConsumers(result.rhsVal, result.consumers)
 	}
 
-	// Phase 2
+	return addAssignmentConsumers(rootNode, lhs, rhs)
+}
+
+// addAssignmentConsumers performs phase 2 even if the assigned value is untracked.
+// For example, append can write a nil element into a captured slice that the
+// anonymous function analysis treats as a parameter.
+// nonnil(lhs, rhs)
+func addAssignmentConsumers(rootNode *RootAssertionNode, lhs, rhs []ast.Expr) error {
 	for i := range rhs {
 		lhsVal, rhsVal := lhs[i], rhs[i]
 		if rootNode.functionContext.functionConfig.EnableStructInitV2 {

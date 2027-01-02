@@ -111,3 +111,14 @@ func testWithNamedReturn(i *int) (r *int) {
 	k()
 	return
 }
+
+// The captured slice acts as a parameter of f. Its last write matters on the next call.
+func testCapturedSliceAppend() {
+	s := []*int{new(int)}
+	f := func() {
+		_ = *s[len(s)-1] //want "assigned deeply into parameter arg `s`"
+		s = append(s, nil)
+	}
+	f()
+	f()
+}
