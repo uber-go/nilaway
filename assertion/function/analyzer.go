@@ -56,6 +56,7 @@ var Analyzer = &analysis.Analyzer{
 		config.Analyzer,
 		buildssa.Analyzer,
 		ctrlflow.Analyzer,
+		annotation.Analyzer,
 		structfield.Analyzer,
 		anonymousfunc.Analyzer,
 		functioncontracts.Analyzer,
@@ -110,10 +111,11 @@ func run(p *analysis.Pass) ([]annotation.FullTrigger, error) {
 
 	guardedCalls := guardedReceiverCalls(pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs)
 	ctrlflowResult := pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs)
+	annotationsResult := pass.ResultOf[annotation.Analyzer].(*analysishelper.Result[*annotation.ObservedMap])
 	anonymousFuncResult := pass.ResultOf[anonymousfunc.Analyzer].(*analysishelper.Result[map[*ast.FuncLit]*anonymousfunc.FuncLitInfo])
 	contractsResult := pass.ResultOf[functioncontracts.Analyzer].(*analysishelper.Result[functioncontracts.Map])
 	structFieldEffectsResult := pass.ResultOf[structfieldeffects.Analyzer].(*analysishelper.Result[*structfieldeffects.BoundaryFieldEffects])
-	if err := errors.Join(anonymousFuncResult.Err, contractsResult.Err, structFieldEffectsResult.Err); err != nil {
+	if err := errors.Join(annotationsResult.Err, anonymousFuncResult.Err, contractsResult.Err, structFieldEffectsResult.Err); err != nil {
 		return nil, err
 	}
 

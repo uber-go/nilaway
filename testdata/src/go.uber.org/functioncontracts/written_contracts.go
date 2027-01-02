@@ -91,3 +91,18 @@ func testWrittenErrorResult() {
 		err.Error()
 	}
 }
+
+// nilable(result 0)
+// contract(nonnil -> nonnil)
+func annotatedResult(p *int) *int {
+	return new(int)
+}
+
+func testAnnotatedResult() {
+	print(*annotatedResult(nil)) // want "result 0 of `annotatedResult.*` dereferenced"
+}
+
+func testResultOverride() {
+	p := annotatedResult(nil) // nonnil(result 0)
+	print(*p)
+}

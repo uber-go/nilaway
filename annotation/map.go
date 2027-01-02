@@ -167,6 +167,17 @@ type ArgLocAndVal struct {
 	Val      Val
 }
 
+// UseDeclaredResult reports whether an explicit shallow result annotation on the
+// declaration applies at this call. An inline result annotation takes precedence.
+func (m *ObservedMap) UseDeclaredResult(call CallSite, index int) bool {
+	decl := m.funcRetAnnMap[call.Fun]
+	if index < 0 || index >= len(decl) || !decl[index].IsNilableSet {
+		return false
+	}
+	inline := m.funcCallSiteRetAnnMap[call]
+	return index >= len(inline) || !inline[index].IsNilableSet
+}
+
 // Range calls the passed function `op` on each annotation site in this map that has
 // is<Deep?>NilableSet true.
 func (m *ObservedMap) Range(op func(key Key, isDeep bool, val bool)) {

@@ -20,6 +20,7 @@ import (
 	"go/types"
 
 	"go.uber.org/nilaway/annotation"
+	"go.uber.org/nilaway/util/analysishelper"
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 )
@@ -85,7 +86,13 @@ func (f *funcAssertionNode) hasCallSiteReturn(root *RootAssertionNode) bool {
 	}
 	// A bodyless declaration can have a handwritten contract but no return triggers.
 	fn := root.Pass().ResultOf[buildssa.Analyzer].(*buildssa.SSA).Pkg.Prog.FuncValue(f.decl)
-	return fn != nil && len(fn.Blocks) > 0
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	// Declaration annotations constrain the shared return, not its duplicates.
+	annotations := root.Pass().ResultOf[annotation.Analyzer].(*analysishelper.Result[*annotation.ObservedMap])
+	site := annotation.CallSite{Fun: f.decl, Location: root.CallSiteLocationOf(f.call)}
+	return !annotations.Res.UseDeclaredResult(site, 0)
 }
 
 // BuildExpr for a function node adds that function to `expr` as a method call
