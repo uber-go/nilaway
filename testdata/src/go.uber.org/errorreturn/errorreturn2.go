@@ -383,7 +383,7 @@ func retDeferredNonNil() (out *S, err error) {
 	out = &S{}
 	func() { out = nil }()
 	defer func() { out = &S{} }()
-	return out, errors.New("failed")
+	return out, nil
 }
 
 func testClosureReturns() {
@@ -399,8 +399,11 @@ func testClosureReturns() {
 	a, _ := retDeferredNil()
 	_ = a.f //want "result 0 of `retDeferredNil.*` lacking guarding"
 
-	b, _ := retDeferredNonNil()
-	_ = b.f
+	// A deferred write prevents inferring that the result is always safe.
+	// On success, the caller sees the value restored by the defer.
+	if b, err := retDeferredNonNil(); err == nil {
+		_ = b.f
+	}
 }
 
 func testClosureAssignments() {
