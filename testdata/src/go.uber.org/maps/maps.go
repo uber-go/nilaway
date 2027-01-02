@@ -2045,6 +2045,50 @@ func testDeleteSameConstWithGoto() {
 done:
 }
 
+func testDeleteMultiAssignAliasedIndexKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x"}
+	alias := keys
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		keys[0], alias[0] = keys[0], "y"
+		print(*m[keys[0]]) // safe: alias[0] writes the same backing array
+	}
+}
+
+func testDeleteMultiAssignAliasedPointerKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	p := &k
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k, *p = k, "y"
+		print(*m[k]) // safe: *p may alias k
+	}
+}
+
+func testDeleteClosureIncrementedKeySameConst() {
+	m := map[int]*int{0: new(int)}
+	k := 0
+	if _, ok := m[k]; ok {
+		func() { k++ }()
+		delete(m, k)
+		k = 0
+		print(*m[k]) // safe: k was incremented inside a closure
+	}
+}
+
+func testDeleteClosureDecrementedKeySameConst() {
+	m := map[int]*int{0: new(int)}
+	k := 0
+	if _, ok := m[k]; ok {
+		func() { k-- }()
+		delete(m, k)
+		k = 0
+		print(*m[k]) // safe: k was decremented inside a closure
+	}
+}
+
 func testDeleteUninitializedVarAssignedConst() {
 	m := map[string]*int{"": new(int), "x": new(int)}
 	var k string

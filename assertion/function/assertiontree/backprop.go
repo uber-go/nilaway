@@ -349,7 +349,7 @@ func isValuePreservingAssign(rootNode *RootAssertionNode, stmt *ast.AssignStmt, 
 	if isSideEffectFreeForSelfAssign(lhs) &&
 		isSideEffectFreeForSelfAssign(rhs) &&
 		rootNode.eqStable(lhs, rhs) {
-		return true
+		return canSkipSelfAssignLane(rootNode, stmt, i, lhs)
 	}
 	ident, ok := lhs.(*ast.Ident)
 	if !ok {
@@ -366,6 +366,30 @@ func isValuePreservingAssign(rootNode *RootAssertionNode, stmt *ast.AssignStmt, 
 	}
 	rhsConst, ok := assignedConstValue(rootNode.Pass().TypesInfo, lv.unchangedConsts, variable, rhs)
 	return ok && equalConstValues(singleConst, rhsConst)
+}
+
+// canSkipSelfAssignLane reports whether skipping lane i of stmt is safe from aliasing writes in
+// other lanes of the same parallel assignment (e.g., `keys[0], alias[0] = keys[0], "y"` or
+// `k, *p = k, "y"` where `p := &k`). Tracked local variables cannot be aliased, while any other
+// target is kept conservative whenever another lane writes a blank-excluding non-tracked location.
+func canSkipSelfAssignLane(
+	rootNode *RootAssertionNode, stmt *ast.AssignStmt, i int, lhs ast.Expr,
+) bool {
+	if len(stmt.Lhs) == 1 || rootNode.isTrackedOperand(lhs) {
+		return true
+	}
+	for j, other := range stmt.Lhs {
+		if j == i {
+			continue
+		}
+		if ident, ok := ast.Unparen(other).(*ast.Ident); ok && ident.Name == "_" {
+			continue
+		}
+		if !rootNode.isTrackedOperand(other) {
+			return false
+		}
+	}
+	return true
 }
 
 // isSideEffectFreeForSelfAssign reports whether expr contains only expressions that can be

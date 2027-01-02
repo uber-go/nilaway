@@ -118,6 +118,10 @@ func classifyVars(body *ast.BlockStmt, info *types.Info) (declared, unstable map
 						recordDeclared(declared, info, lhs)
 					}
 				}
+			case *ast.IncDecStmt:
+				if insideClosure {
+					recordUnstable(unstable, info, node.X)
+				}
 			case *ast.ValueSpec:
 				if insideClosure {
 					break
