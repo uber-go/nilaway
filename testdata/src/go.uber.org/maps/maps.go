@@ -1784,3 +1784,370 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+// Value-preserving reassignments must not hide a preceding delete of the same entry.
+
+func testDeleteSelfAssignedKey() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = k
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSameConstLiteralKey() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSameNamedConstKey() {
+	const key = "x"
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = key
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSameUnchangedLocalConstKey() {
+	other := "x"
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = other
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSelfAssignedParamKey(k string) {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = k
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteParamAssignedConstKey(k string) {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: k may not have been "x" when deleted
+	}
+}
+
+func testDeleteSelfAssignedFieldKey() {
+	m := map[string]*int{"x": new(int)}
+	h := keyHolder{k: "x"}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		h.k = h.k
+		print(*m[h.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSelfAssignedIndexKey() {
+	m := map[string]*int{"x": new(int)}
+	keys := []string{"x", "y"}
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		keys[0] = keys[0]
+		print(*m[keys[0]]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteMultiAssignPreservesKeyLane() {
+	m := map[string]*int{"x": new(int)}
+	k, other := "x", "a"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k, other = k, "b"
+		_ = other
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteShortRedeclSelfAssign() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; !ok {
+		return
+	}
+	delete(m, k)
+	k, n := k, 0
+	_ = n
+	print(*m[k]) //want "nilable value dereferenced"
+}
+
+func testDeleteSelfAndSameConstAssign() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = k
+		k = "x"
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSameConstNamedKeyType() {
+	m := map[myMapKey]*int{"x": new(int)}
+	var k myMapKey = "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteSameConstAnyKey() {
+	m := map[any]*int{"x": new(int)}
+	var k any = "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteAnyKeyAssignedDifferentDynamicType() {
+	m := map[any]*int{1: new(int), int64(1): new(int)}
+	var k any = 1
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = int64(1)
+		print(*m[k]) // safe: int(1) and int64(1) are distinct map keys
+	}
+}
+
+func testDeleteKeyReassignedAfterDifferentInit() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "y"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: deleted m["y"], read m["x"]
+	}
+}
+
+func testDeleteKeyMaybeDifferentBeforeDelete() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if dummy {
+		k = "y"
+	}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: on the dummy branch delete removed m["y"]
+	}
+}
+
+func testDeleteMultiAssignShadowsFieldKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	h := keyHolder{k: "x"}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		h.k, h = h.k, keyHolder{k: "y"}
+		print(*m[h.k]) // safe: h itself is overwritten with a different key
+	}
+}
+
+func testDeleteMultiAssignOverwritesSameKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k, k = k, "y"
+		print(*m[k]) // safe: second lane assigns "y" to k
+	}
+}
+
+func testDeleteMultiAssignChangesIndexVar() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x", "y"}
+	i := 0
+	if _, ok := m[keys[i]]; ok {
+		delete(m, keys[i])
+		keys[i], i = keys[i], 1
+		print(*m[keys[i]]) // safe: i changed from 0 to 1
+	}
+}
+
+func testDeleteAddressTakenKeySameConst() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	p := &k
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		*p = "y"
+		k = "x"
+		print(*m[k]) // safe: k is address-taken and may have changed before delete
+	}
+}
+
+func testDeleteClosureMutatedKeySameConst() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	mutate := func() { k = "y" }
+	if _, ok := m[k]; ok {
+		mutate()
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: k is mutated in a closure
+	}
+}
+
+func testDeleteSameConstInLoop() {
+	m := map[string]*int{"x": new(int)}
+	for i := 0; i < 2; i++ {
+		k := "x"
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			k = "x"
+			print(*m[k]) //want "nilable value dereferenced"
+		}
+	}
+}
+
+func testDeleteSelfAssignWithGoto() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = k
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+	goto done
+done:
+}
+
+func testDeleteSameConstWithGoto() {
+	m := map[string]*int{"x": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: singleConstVars is skipped in functions containing goto
+	}
+	goto done
+done:
+}
+
+func testDeleteMultiAssignAliasedIndexKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x"}
+	alias := keys
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		keys[0], alias[0] = keys[0], "y"
+		print(*m[keys[0]]) // safe: alias[0] writes the same backing array
+	}
+}
+
+func testDeleteMultiAssignAliasedPointerKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	p := &k
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k, *p = k, "y"
+		print(*m[k]) // safe: *p may alias k
+	}
+}
+
+func testDeleteClosureIncrementedKeySameConst() {
+	m := map[int]*int{0: new(int)}
+	k := 0
+	if _, ok := m[k]; ok {
+		func() { k++ }()
+		delete(m, k)
+		k = 0
+		print(*m[k]) // safe: k was incremented inside a closure
+	}
+}
+
+func testDeleteClosureDecrementedKeySameConst() {
+	m := map[int]*int{0: new(int)}
+	k := 0
+	if _, ok := m[k]; ok {
+		func() { k-- }()
+		delete(m, k)
+		k = 0
+		print(*m[k]) // safe: k was decremented inside a closure
+	}
+}
+
+func testDeleteMultiAssignCallOtherLane() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x"}
+	mutate := func() int {
+		keys[0] = "y"
+		return 0
+	}
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		_, keys[0] = mutate(), keys[0]
+		print(*m[keys[0]]) // safe: mutate writes keys[0] before the self-assignment stores it
+	}
+}
+
+func testDeleteMultiAssignSlicedArray() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	a := [1]string{"x"}
+	s := a[:]
+	if _, ok := m[s[0]]; ok {
+		delete(m, s[0])
+		s[0], a = s[0], [1]string{"y"}
+		print(*m[s[0]]) // safe: reassigning a overwrites s's backing array
+	}
+}
+
+func testDeleteMultiAssignStructWithArray() {
+	type arrayBox struct {
+		a [1]string
+	}
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	b := arrayBox{a: [1]string{"x"}}
+	s := b.a[:]
+	if _, ok := m[s[0]]; ok {
+		delete(m, s[0])
+		s[0], b = s[0], arrayBox{a: [1]string{"y"}}
+		print(*m[s[0]]) // safe: reassigning b overwrites s's backing array
+	}
+}
+
+func testDeleteMultiAssignSelfArrayAliasedBySlice() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	a := [1]string{"x"}
+	s := a[:]
+	if _, ok := m[a[0]]; ok {
+		delete(m, a[0])
+		a, s[0] = a, "y"
+		print(*m[a[0]]) // safe: writing s[0] updates a[0]
+	}
+}
+
+func testDeleteUninitializedVarAssignedConst() {
+	m := map[string]*int{"": new(int), "x": new(int)}
+	var k string
+	if dummy {
+		k = "x"
+	}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "x"
+		print(*m[k]) // safe: k may have been "" when deleted
+	}
+}

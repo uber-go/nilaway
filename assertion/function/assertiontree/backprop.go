@@ -281,29 +281,35 @@ func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars 
 //
 // Only direct assignments visible in this function's CFG are recorded: assignments (including
 // compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
-// AssignStmts), declarations, and increments/decrements. A key mutated through a pointer, a
-// closure, a method call, another goroutine, or another function is not recorded, which matches
-// the existing treatment of index expressions as stable across accesses (see the TODO in
-// ParseExprAsProducer); such a read may still be matched against an earlier `delete`.
+// AssignStmts), declarations, and increments/decrements. Individual assignment lanes whose RHS
+// preserves the target's value (such as `k = k`, or `k = "x"` for a tracked local that only ever
+// holds `"x"`) are skipped, while any other lane in the same statement is still recorded. A key
+// mutated through a pointer, a closure, a method call, another goroutine, or another function is
+// not recorded, which matches the existing treatment of index expressions as stable across accesses
+// (see the TODO in ParseExprAsProducer); such a read may still be matched against an earlier
+// `delete`.
 func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
-	var targets []ast.Expr
-	switch node := node.(type) {
-	case *ast.AssignStmt:
-		targets = node.Lhs
-	case *ast.ValueSpec:
-		targets = toExprSlice(node.Names)
-	case *ast.IncDecStmt:
-		targets = []ast.Expr{node.X}
-	default:
-		return
-	}
 	if len(rootNode.Children()) == 0 {
 		return
 	}
 
 	var targetLocations []ast.Expr
-	for _, target := range targets {
-		targetLocations = locationSubexprs(rootNode, target, targetLocations)
+	switch node := node.(type) {
+	case *ast.AssignStmt:
+		for i, target := range node.Lhs {
+			if isValuePreservingAssign(rootNode, node, i) {
+				continue
+			}
+			targetLocations = locationSubexprs(rootNode, target, targetLocations)
+		}
+	case *ast.ValueSpec:
+		for _, target := range node.Names {
+			targetLocations = locationSubexprs(rootNode, target, targetLocations)
+		}
+	case *ast.IncDecStmt:
+		targetLocations = locationSubexprs(rootNode, node.X, targetLocations)
+	default:
+		return
 	}
 	if len(targetLocations) == 0 {
 		return
@@ -323,6 +329,138 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 		}
 	}
 	walk(rootNode)
+}
+
+// isValuePreservingAssign reports whether lane i of stmt assigns the same value that lhs[i]
+// already holds (either a side-effect-free self-assignment like `k = k` / `h.k = h.k` /
+// `keys[0] = keys[0]`, or assigning the single constant value held by a tracked local variable
+// throughout the function).
+func isValuePreservingAssign(rootNode *RootAssertionNode, stmt *ast.AssignStmt, i int) bool {
+	if (stmt.Tok != token.ASSIGN && stmt.Tok != token.DEFINE) ||
+		len(stmt.Lhs) != len(stmt.Rhs) {
+		return false
+	}
+	lhs := ast.Unparen(stmt.Lhs[i])
+	rhs := ast.Unparen(stmt.Rhs[i])
+
+	if ident, ok := lhs.(*ast.Ident); ok && ident.Name == "_" {
+		return true
+	}
+	if isSideEffectFreeForSelfAssign(lhs) &&
+		isSideEffectFreeForSelfAssign(rhs) &&
+		rootNode.eqStable(lhs, rhs) {
+		return canSkipSelfAssignLane(rootNode, stmt, i, lhs)
+	}
+	ident, ok := lhs.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	variable, ok := rootNode.ObjectOf(ident).(*types.Var)
+	if !ok {
+		return false
+	}
+	lv := rootNode.functionContext.localVars()
+	singleConst, ok := lv.singleConstVars[variable]
+	if !ok {
+		return false
+	}
+	rhsConst, ok := assignedConstValue(rootNode.Pass().TypesInfo, lv.unchangedConsts, variable, rhs)
+	return ok && equalConstValues(singleConst, rhsConst)
+}
+
+// canSkipSelfAssignLane reports whether skipping lane i of stmt is safe from aliasing writes in
+// other lanes of the same parallel assignment (e.g., `keys[0], alias[0] = keys[0], "y"`,
+// `k, *p = k, "y"` where `p := &k`, `_, keys[0] = mutate(), keys[0]`,
+// `s[0], a = s[0], [1]string{"y"}`, or `a, s[0] = a, "y"` where `s := a[:]`). Tracked local
+// variables without array storage cannot be aliased, while any other target (including tracked
+// arrays or structs containing arrays) is kept conservative unless every other RHS is free of
+// calls/receives and every other LHS is blank or a tracked local that contains no array storage.
+func canSkipSelfAssignLane(
+	rootNode *RootAssertionNode, stmt *ast.AssignStmt, i int, lhs ast.Expr,
+) bool {
+	info := rootNode.Pass().TypesInfo
+	if len(stmt.Lhs) == 1 ||
+		(rootNode.isTrackedOperand(lhs) && !containsArrayType(info.TypeOf(lhs))) {
+		return true
+	}
+	for j, other := range stmt.Lhs {
+		if j == i {
+			continue
+		}
+		if hasCallOrReceive(stmt.Rhs[j]) {
+			return false
+		}
+		if ident, ok := ast.Unparen(other).(*ast.Ident); ok && ident.Name == "_" {
+			continue
+		}
+		if !rootNode.isTrackedOperand(other) || containsArrayType(info.TypeOf(other)) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasCallOrReceive reports whether expr contains a function call or channel receive.
+func hasCallOrReceive(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			found = true
+			return false
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// containsArrayType reports whether t is an array or a struct containing an array (directly or
+// inside nested structs), returning true if t is nil to fail closed.
+func containsArrayType(t types.Type) bool {
+	if t == nil {
+		return true
+	}
+	switch t := t.Underlying().(type) {
+	case *types.Array:
+		return true
+	case *types.Struct:
+		for field := range t.Fields() {
+			if containsArrayType(field.Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSideEffectFreeForSelfAssign reports whether expr contains only expressions that can be
+// compared structurally by eqStable without risking side effects or distinct return values per
+// evaluation (such as calls or channel receives).
+func isSideEffectFreeForSelfAssign(expr ast.Expr) bool {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident, *ast.BasicLit:
+		return true
+	case *ast.SelectorExpr:
+		return isSideEffectFreeForSelfAssign(expr.X)
+	case *ast.IndexExpr:
+		return isSideEffectFreeForSelfAssign(expr.X) &&
+			isSideEffectFreeForSelfAssign(expr.Index)
+	case *ast.BinaryExpr:
+		return isSideEffectFreeForSelfAssign(expr.X) &&
+			isSideEffectFreeForSelfAssign(expr.Y)
+	case *ast.UnaryExpr:
+		return expr.Op != token.ARROW && isSideEffectFreeForSelfAssign(expr.X)
+	default:
+		return false
+	}
 }
 
 // addReassignedMapKeyVars adds vars to the ReassignedMapKeyVars of every consumer in the subtree
