@@ -1817,3 +1817,72 @@ func testDeleteAddressTakenKeyNotWritten() {
 		print(*m[k]) //want "nilable value dereferenced"
 	}
 }
+
+func testDeleteRangeKeyUnrelatedPointerWrite(out *int, keys []string) {
+	m := map[string]*int{"x": new(int)}
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			*out = 1     // an *int write cannot change k
+			print(*m[k]) //want "nilable value dereferenced"
+		}
+	}
+}
+
+func testDeleteRangeKeySameTypePointerWrite(out *string, keys []string) {
+	m := map[string]*int{"x": new(int)}
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			*out = "y"   // the address of k is never taken, so out cannot point to it
+			print(*m[k]) //want "nilable value dereferenced"
+		}
+	}
+}
+
+func testDeleteAddressTakenKeyUnrelatedPointerWrite(out *int) {
+	k := "x"
+	p := &k
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		*out = 1 // an *int write cannot change k
+		print(*p)
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+type embeddedKeyHolder struct{ *keyHolder }
+
+func testDeleteFieldKeyReassignedThroughEmbeddedPointer() {
+	h := keyHolder{k: "x"}
+	o := embeddedKeyHolder{keyHolder: &h}
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		o.k = "y"      // writes h.k through the embedded pointer
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteFieldKeyReassignedThroughFieldPointer() {
+	h := keyHolder{k: "x"}
+	p := &h.k
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		*p = "y"
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+var globalMapKey = "x"
+
+func testDeleteGlobalKeyReassignedThroughPointer(p *string) {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[globalMapKey]; ok {
+		delete(m, globalMapKey)
+		*p = "y"                // p may point to globalMapKey
+		print(*m[globalMapKey]) // safe if p points to globalMapKey
+	}
+}

@@ -285,6 +285,46 @@ type localVars struct {
 	// unchangedConsts maps each variable in unchanged whose single initializer is a compile-time
 	// constant to that constant's value and type.
 	unchangedConsts map[*types.Var]constValue
+	// addressTaken holds the variables whose address, or the address of a part of them, is taken
+	// in this function or in a function literal nested in it.
+	addressTaken map[*types.Var]struct{}
+	// start and end delimit the function, so variables declared outside it can be told apart.
+	start, end token.Pos
+}
+
+// mayBePointedTo reports whether a pointer may refer to variable: its address is taken in this
+// function, or it is declared outside it, where its address may be taken out of sight.
+func (v *localVars) mayBePointedTo(variable *types.Var) bool {
+	if variable.Pos() < v.start || variable.Pos() >= v.end {
+		return true
+	}
+	_, taken := v.addressTaken[variable]
+	return taken
+}
+
+// addressTakenVars returns the variables whose address, or the address of a part of them, is
+// taken in body, explicitly or by calling a pointer-receiver method.
+func addressTakenVars(body *ast.BlockStmt, info *types.Info) map[*types.Var]struct{} {
+	taken := make(map[*types.Var]struct{})
+	record := func(expr ast.Expr) {
+		if variable, _ := addressedVar(info, expr); variable != nil {
+			taken[variable] = struct{}{}
+		}
+	}
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				record(node.X)
+			}
+		case *ast.SelectorExpr:
+			if takesAddressImplicitly(node, info) {
+				record(node.X)
+			}
+		}
+		return true
+	})
+	return taken
 }
 
 // localVars returns the classification of the variables declared in this function. It is computed
@@ -324,6 +364,12 @@ func (fc *FunctionContext) localVars() *localVars {
 		delete(tracked, variable)
 	}
 	fc.localVarsCache.tracked = tracked
+	fc.localVarsCache.addressTaken = addressTakenVars(body, info)
+	if fc.funcLit != nil {
+		fc.localVarsCache.start, fc.localVarsCache.end = fc.funcLit.Pos(), fc.funcLit.End()
+	} else {
+		fc.localVarsCache.start, fc.localVarsCache.end = fc.funcDecl.Pos(), fc.funcDecl.End()
+	}
 
 	// A backward goto can run a declaration again between a check and a later use, so the value
 	// a variable had at the check may differ from the one at the use. Trust no variable then.

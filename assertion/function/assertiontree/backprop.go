@@ -282,8 +282,7 @@ func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars 
 // Only assignments visible in this function's CFG are recorded: assignments (including
 // compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
 // AssignStmts), declarations, and increments/decrements. A write through a pointer (`*p = ...`,
-// `p.f = ...`) may change any key variable whose writes are not all visible (see localVars), such
-// as an address-taken one. A key mutated through a closure, a method call, another goroutine, or
+// `p.f = ...`) may change any key variable a pointer can refer to, if the types allow it. A key mutated through a closure, a method call, another goroutine, or
 // another function is not recorded, which matches
 // the existing treatment of index expressions as stable across accesses (see the TODO in
 // ParseExprAsProducer); such a read may still be matched against an earlier `delete`.
@@ -304,10 +303,13 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 	}
 
 	var targetLocations []ast.Expr
-	indirect := false
+	var indirectTypes []types.Type // types of the locations written through a pointer
 	for _, target := range targets {
 		targetLocations = locationSubexprs(rootNode, target, targetLocations)
-		indirect = indirect || writesThroughPointer(rootNode, target)
+		info := rootNode.Pass().TypesInfo
+		if written := info.TypeOf(target); written != nil && writesThroughPointer(info, target) {
+			indirectTypes = append(indirectTypes, written)
+		}
 	}
 	if len(targetLocations) == 0 {
 		return
@@ -318,7 +320,7 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 		for _, child := range node.Children() {
 			if indexChild, ok := child.(*indexAssertionNode); ok &&
 				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) &&
-				keyMayChange(rootNode, indexChild.index, targetLocations, indirect) {
+				keyMayChange(rootNode, indexChild.index, targetLocations, indirectTypes) {
 				if vars := varsInExpr(rootNode, indexChild.index); len(vars) > 0 {
 					addReassignedMapKeyVars(child, vars)
 				}
@@ -369,11 +371,12 @@ func addReassignedMapKeyVars(node AssertionNode, vars []*types.Var) {
 // keyMayChange reports whether assigning to any of targetLocations may change the value of the
 // map key expression key. It is deliberately conservative: any shared mutable location counts,
 // so assigning to `h.other` or `keys[1]` is treated as possibly changing the keys `h.k` and
-// `keys[0]`. When indirect is set, the assignment writes through a pointer, so it may also change
-// any variable of the key that is not tracked by localVars. Conservatism here can only lose a
-// `delete` diagnostic, never invent one.
+// `keys[0]`. indirectTypes holds the types of the locations the assignment writes through a
+// pointer. Such a write may also change a variable of the key that a pointer can refer to and that
+// can hold a value of the written type. Conservatism here can only lose a `delete` diagnostic,
+// never invent one.
 func keyMayChange(
-	rootNode *RootAssertionNode, key ast.Expr, targetLocations []ast.Expr, indirect bool,
+	rootNode *RootAssertionNode, key ast.Expr, targetLocations []ast.Expr, indirectTypes []types.Type,
 ) bool {
 	for _, keyLocation := range locationSubexprs(rootNode, key, nil) {
 		for _, targetLocation := range targetLocations {
@@ -382,10 +385,10 @@ func keyMayChange(
 			}
 		}
 	}
-	if indirect {
-		tracked := rootNode.functionContext.localVars().tracked
+	for _, written := range indirectTypes {
 		for _, variable := range varsInExpr(rootNode, key) {
-			if _, ok := tracked[variable]; !ok {
+			if rootNode.functionContext.localVars().mayBePointedTo(variable) &&
+				mayContainType(variable.Type(), written) {
 				return true
 			}
 		}
@@ -394,23 +397,72 @@ func keyMayChange(
 }
 
 // writesThroughPointer reports whether assigning to target writes through a pointer, as in `*p`,
-// `p.f`, or `p[i]` for a pointer p.
-func writesThroughPointer(rootNode *RootAssertionNode, target ast.Expr) bool {
+// `p.f`, or `p[i]` for a pointer p, or `s.f` for a field f promoted through an embedded pointer.
+func writesThroughPointer(info *types.Info, target ast.Expr) bool {
+	_, indirect := addressedVar(info, target)
+	return indirect
+}
+
+// addressedVar returns the variable whose own storage holds the location denoted by expr, if any.
+// indirect is true if the location is reached through a pointer instead.
+func addressedVar(info *types.Info, expr ast.Expr) (variable *types.Var, indirect bool) {
 	for {
-		switch expr := ast.Unparen(target).(type) {
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			variable, _ = info.ObjectOf(e).(*types.Var)
+			return variable, false
 		case *ast.StarExpr:
-			return true
+			return nil, true
 		case *ast.SelectorExpr:
-			target = expr.X
+			// The selection also covers pointers embedded between e.X and the field.
+			if selection, ok := info.Selections[e]; ok && selection.Indirect() {
+				return nil, true
+			}
+			if _, ok := info.Uses[e.Sel].(*types.Var); ok && info.Selections[e] == nil {
+				// A qualified identifier such as pkg.Var.
+				variable, _ = info.Uses[e.Sel].(*types.Var)
+				return variable, false
+			}
+			expr = e.X
 		case *ast.IndexExpr:
-			target = expr.X
+			switch types.Unalias(info.TypeOf(e.X)).Underlying().(type) {
+			case *types.Pointer:
+				return nil, true
+			case *types.Array:
+				expr = e.X
+			default:
+				return nil, false
+			}
 		default:
-			return false
-		}
-		if _, ok := types.Unalias(rootNode.Pass().TypesInfo.TypeOf(target)).(*types.Pointer); ok {
-			return true
+			return nil, false
 		}
 	}
+}
+
+// mayContainType reports whether a variable of type typ may hold a value of type part in its own
+// storage: as the whole value, a struct field, or an array element. Pointers can be converted
+// between types with identical underlying types, so only those are compared.
+func mayContainType(typ, part types.Type) bool {
+	if _, ok := types.Unalias(typ).(*types.TypeParam); ok {
+		return true
+	}
+	if _, ok := types.Unalias(part).(*types.TypeParam); ok {
+		return true
+	}
+	if types.IdenticalIgnoreTags(typ.Underlying(), part.Underlying()) {
+		return true
+	}
+	switch typ := typ.Underlying().(type) {
+	case *types.Struct:
+		for field := range typ.Fields() {
+			if mayContainType(field.Type(), part) {
+				return true
+			}
+		}
+	case *types.Array:
+		return mayContainType(typ.Elem(), part)
+	}
+	return false
 }
 
 // locationSubexprs appends the mutable locations occurring in expr to out: variables, field
