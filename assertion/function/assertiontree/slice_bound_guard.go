@@ -285,6 +285,10 @@ type localVars struct {
 	// unchangedConsts maps each variable in unchanged whose single initializer is a compile-time
 	// constant to that constant's value and type.
 	unchangedConsts map[*types.Var]constValue
+	// singleConstVars maps each tracked variable (outside goto functions) initialized to a
+	// compile-time constant whose every other write assigns that same constant value (or itself)
+	// to that constant's value and type.
+	singleConstVars map[*types.Var]constValue
 }
 
 // localVars returns the classification of the variables declared in this function. It is computed
@@ -375,7 +379,203 @@ func (fc *FunctionContext) localVars() *localVars {
 
 	fc.localVarsCache.unchanged = unchanged
 	fc.localVarsCache.unchangedConsts = unchangedConsts
+	fc.localVarsCache.singleConstVars = collectSingleConstVars(body, tracked, unchangedConsts, info)
 	return fc.localVarsCache
+}
+
+// constValueForTarget returns the compile-time constant value and effective type of rhs when
+// assigned to variable. It uses variable's concrete type when non-interface (e.g., `var k myKey = "a"`
+// keeps myKey) and the defaulted RHS type for interface variables (e.g., `var k any = "a"` holds string).
+func constValueForTarget(
+	info *types.Info,
+	variable *types.Var,
+	rhs ast.Expr,
+) (constValue, bool) {
+	tv, ok := info.Types[rhs]
+	if !ok || tv.Value == nil || tv.Value.Kind() == constant.Unknown || tv.Type == nil {
+		return constValue{}, false
+	}
+	typ := variable.Type()
+	if typ == nil || types.IsInterface(typ) {
+		typ = types.Default(tv.Type)
+	}
+	return constValue{value: tv.Value, typ: typ}, true
+}
+
+// assignedConstValue returns the constant value and effective type of rhs when assigned to
+// variable, including unchanged constant-initialized local variables.
+func assignedConstValue(
+	info *types.Info,
+	unchangedConsts map[*types.Var]constValue,
+	variable *types.Var,
+	rhs ast.Expr,
+) (constValue, bool) {
+	if cv, ok := constValueForTarget(info, variable, rhs); ok {
+		return cv, true
+	}
+	if ident, ok := ast.Unparen(rhs).(*ast.Ident); ok {
+		if rhsVar, ok := info.ObjectOf(ident).(*types.Var); ok {
+			cv, ok := unchangedConsts[rhsVar]
+			return cv, ok
+		}
+	}
+	return constValue{}, false
+}
+
+type constState struct {
+	val     constValue
+	hasVal  bool
+	hasInit bool
+	bad     bool
+}
+
+type singleConstCollector struct {
+	states          map[*types.Var]*constState
+	tracked         map[*types.Var]struct{}
+	unchangedConsts map[*types.Var]constValue
+	info            *types.Info
+}
+
+func (c *singleConstCollector) state(variable *types.Var) *constState {
+	if _, ok := c.tracked[variable]; !ok {
+		return nil
+	}
+	st := c.states[variable]
+	if st == nil {
+		st = &constState{}
+		c.states[variable] = st
+	}
+	return st
+}
+
+func (c *singleConstCollector) disqualify(expr ast.Expr) {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if variable, ok := c.info.ObjectOf(ident).(*types.Var); ok {
+			if st := c.state(variable); st != nil {
+				st.bad = true
+			}
+		}
+	}
+}
+
+func (c *singleConstCollector) record(st *constState, cv constValue, isInit bool) {
+	if isInit {
+		st.hasInit = true
+	}
+	if !st.hasVal {
+		st.val = cv
+		st.hasVal = true
+	} else if !equalConstValues(st.val, cv) {
+		st.bad = true
+	}
+}
+
+func (c *singleConstCollector) visit(node ast.Node) bool {
+	switch node := node.(type) {
+	case *ast.FuncLit:
+		// Variables written inside closures are excluded from tracked by classifyVars; each
+		// closure is analyzed on its own when its body is visited.
+		return false
+	case *ast.IncDecStmt:
+		c.disqualify(node.X)
+	case *ast.ValueSpec:
+		for i, name := range node.Names {
+			variable, ok := c.info.Defs[name].(*types.Var)
+			if !ok {
+				continue
+			}
+			st := c.state(variable)
+			if st == nil {
+				continue
+			}
+			if len(node.Names) != len(node.Values) {
+				st.bad = true
+				continue
+			}
+			cv, ok := constValueForTarget(c.info, variable, node.Values[i])
+			if !ok {
+				st.bad = true
+				continue
+			}
+			c.record(st, cv, true)
+		}
+	case *ast.AssignStmt:
+		if (node.Tok != token.DEFINE && node.Tok != token.ASSIGN) ||
+			len(node.Lhs) != len(node.Rhs) {
+			for _, lhs := range node.Lhs {
+				c.disqualify(lhs)
+			}
+			return true
+		}
+		for i, lhs := range node.Lhs {
+			ident, ok := ast.Unparen(lhs).(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if variable, isDef := c.info.Defs[ident].(*types.Var); isDef {
+				st := c.state(variable)
+				if st == nil {
+					continue
+				}
+				cv, ok := constValueForTarget(c.info, variable, node.Rhs[i])
+				if !ok {
+					st.bad = true
+					continue
+				}
+				c.record(st, cv, true)
+				continue
+			}
+			variable, isUse := c.info.Uses[ident].(*types.Var)
+			if !isUse {
+				continue
+			}
+			st := c.state(variable)
+			if st == nil {
+				continue
+			}
+			// Self-assignment preserves whatever value the variable holds.
+			if rhsIdent, ok := ast.Unparen(node.Rhs[i]).(*ast.Ident); ok &&
+				c.info.ObjectOf(rhsIdent) == variable {
+				continue
+			}
+			cv, ok := assignedConstValue(c.info, c.unchangedConsts, variable, node.Rhs[i])
+			if !ok {
+				st.bad = true
+				continue
+			}
+			c.record(st, cv, false)
+		}
+	}
+	return true
+}
+
+// collectSingleConstVars finds every tracked variable in body that is initialized with a
+// compile-time constant and whose every other write in body assigns the exact same constant value
+// (or assigns the variable to itself).
+func collectSingleConstVars(
+	body *ast.BlockStmt,
+	tracked map[*types.Var]struct{},
+	unchangedConsts map[*types.Var]constValue,
+	info *types.Info,
+) map[*types.Var]constValue {
+	c := singleConstCollector{
+		states:          make(map[*types.Var]*constState),
+		tracked:         tracked,
+		unchangedConsts: unchangedConsts,
+		info:            info,
+	}
+	ast.Inspect(body, c.visit)
+
+	var out map[*types.Var]constValue
+	for variable, st := range c.states {
+		if st.hasInit && st.hasVal && !st.bad {
+			if out == nil {
+				out = make(map[*types.Var]constValue)
+			}
+			out[variable] = st.val
+		}
+	}
+	return out
 }
 
 // recordConstInit stores the compile-time constant value and effective type of rhs for lhs if lhs
@@ -398,17 +598,9 @@ func recordConstInit(
 	if _, ok := unchanged[variable]; !ok {
 		return
 	}
-	tv, ok := info.Types[rhs]
-	if !ok || tv.Value == nil || tv.Value.Kind() == constant.Unknown || tv.Type == nil {
-		return
+	if cv, ok := constValueForTarget(info, variable, rhs); ok {
+		out[variable] = cv
 	}
-	// Use the variable's concrete type when non-interface (e.g., `var k myKey = "a"` keeps myKey),
-	// and the defaulted RHS type for interface variables (e.g., `var k any = "a"` holds string).
-	typ := variable.Type()
-	if typ == nil || types.IsInterface(typ) {
-		typ = types.Default(tv.Type)
-	}
-	out[variable] = constValue{value: tv.Value, typ: typ}
 }
 
 // deleteLoopLocalVars removes from vars every variable declared inside the body of a for or range
