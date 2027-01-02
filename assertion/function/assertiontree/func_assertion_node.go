@@ -56,11 +56,11 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 		return &annotation.ProduceTriggerNever{}
 	}
 
-	// For a call to a method whose contract is about its receiver (e.g., `x.foo()`, which is
-	// tracked here since it has no arguments), the result flows from a new return site at the call
-	// site, same as in getFuncReturnProducers.
+	// Calls with stable arguments such as f(nil) are tracked here. Use the same return site
+	// as the contract triggers duplicated for this call. Imported functions have no local
+	// triggers to duplicate, so they keep their shared return site.
 	if root := f.Root(); root != nil && f.call != nil &&
-		f.decl.Signature().Params().Len() == 0 && root.hasCallSiteContract(f.decl, f.call) {
+		f.decl.Pkg() == root.Pass().Pkg && root.hasCallSiteContract(f.decl, f.call) {
 		return &annotation.FuncReturn{
 			TriggerIfNilable: &annotation.TriggerIfNilable{
 				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.CallSiteLocationOf(f.call))}}

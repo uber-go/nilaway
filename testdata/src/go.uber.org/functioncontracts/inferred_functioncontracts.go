@@ -45,6 +45,23 @@ func inferredBarReturn2() {
 	print(*b2) // want "result 0 of `inferredFooReturn.*` .* dereferenced"
 }
 
+// Returning the parameter on the nil branch is equivalent to returning nil.
+func returnNilParam(x *int) *int {
+	if x == nil {
+		return x
+	}
+	return new(int)
+}
+
+func testReturnNilParam() {
+	p := returnNilParam(nil)
+	print(*p) // want "result 0 of `returnNilParam.*` .* dereferenced"
+	print(*returnNilParam(new(int)))
+	if q := returnNilParam(nil); q != nil {
+		print(*q)
+	}
+}
+
 // Test the contracted function contains a full trigger param 0 -> nonnil.
 func inferredFooParam(x *int) *int {
 	if x != nil {

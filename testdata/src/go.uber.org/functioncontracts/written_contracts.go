@@ -61,3 +61,13 @@ func inferredBarUnnamedParam2() {
 	b2 := fooUnnamedParam(a2)
 	print(*b2) // No error here.
 }
+
+// A contract that does not imply a nonnil result must keep the shared return site.
+// contract(nonnil -> _)
+func otherParamContract(x *int) *int {
+	return nil
+}
+
+func testOtherParamContract() {
+	print(*otherParamContract(nil)) // want "result 0 of `otherParamContract.*` dereferenced"
+}
