@@ -2003,6 +2003,29 @@ func (u *UseAsErrorRetWithNilabilityUnknown) customPos() (token.Pos, bool) {
 // don't modify the ConsumeTrigger and ProduceTrigger objects after construction! Pointers
 // to them are duplicated
 
+// VarPath identifies a variable or a field selector chain rooted at a variable (e.g., `s` is
+// `[s]`, `s.m` is `[s, m]`, `a.b.k` is `[a, b, k]`). Elements are immutable once constructed.
+type VarPath []*types.Var
+
+// HasPrefix reports whether p equals prefix or selects a field below prefix (e.g.,
+// `[s, m].HasPrefix([s])` is true, while `[s, m].HasPrefix([s, k])` is false).
+func (p VarPath) HasPrefix(prefix VarPath) bool {
+	if len(prefix) == 0 || len(prefix) > len(p) {
+		return false
+	}
+	for i, variable := range prefix {
+		if p[i] != variable {
+			return false
+		}
+	}
+	return true
+}
+
+// Equal reports whether p and other denote the exact same variable/field path.
+func (p VarPath) Equal(other VarPath) bool {
+	return slices.Equal(p, other)
+}
+
 // A ConsumeTrigger represents a point at which a value is consumed that may be required to be
 // non-nil by some Annotation (ConsumingAnnotationTrigger). If Parent is not a RootAssertionNode,
 // then that AssertionNode represents the expression that will flow into this consumption point.
@@ -2051,13 +2074,14 @@ func (u *UseAsErrorRetWithNilabilityUnknown) customPos() (token.Pos, bool) {
 // IsSliceWrite is true if Expr is a slice that is only indexed to assign to the element, e.g.,
 // `s[i] = x`. Like GuardMatched, it is true only if it holds along every path.
 //
-// ReassignedMapKeyVars holds the variables occurring in the key expression of an enclosing map
-// index access (e.g., `k` in `m[k]`, or `h` in `m[h.k]`) that were assigned between the current
-// point in backpropagation and the consumption, on every path. It exists so that a `delete`
-// earlier in the program is not matched against a read whose key was reassigned after the
-// deletion: `delete(m, k); k = "y"; *m[k]` reads a different entry than the one removed, even
-// though the key variable is the same. Like GuardMatched, a variable is present only if the
-// assignment occurs along every path, so merging intersects these sets.
+// ReassignedMapKeyVars holds the variable/field paths (e.g., `[k]` for `k`, `[h, k]` for `h.k`,
+// or `[h]` when `h` itself was overwritten) matching an enclosing map key that were assigned
+// between the current point in backpropagation and the consumption, on every path. It exists so
+// that a `delete` earlier in the program is not matched against a read whose key was reassigned
+// after the deletion: `delete(m, k); k = "y"; *m[k]` reads a different entry than the one
+// removed, while keeping sibling struct fields distinct so `s.k = "y"` does not exempt
+// `clear(s.m)`. Like GuardMatched, a path is present only if the reassignment covers every path,
+// so merging takes the prefix-set intersection.
 //
 // nonnil(Guards)
 type ConsumeTrigger struct {
@@ -2066,30 +2090,52 @@ type ConsumeTrigger struct {
 	Guards               guard.NonceSet
 	GuardMatched         bool
 	IsSliceWrite         bool
-	ReassignedMapKeyVars []*types.Var
+	ReassignedMapKeyVars []VarPath
 }
 
-// reassignedMapKeyVarsEq compares two ReassignedMapKeyVars sets for equality. The sets are
-// duplicate-free by construction.
-func reassignedMapKeyVarsEq(left, right []*types.Var) bool {
+// reassignedMapKeyVarsEq compares two canonical ReassignedMapKeyVars sets for equality.
+func reassignedMapKeyVarsEq(left, right []VarPath) bool {
 	if len(left) != len(right) {
 		return false
 	}
-	for _, variable := range left {
-		if !slices.Contains(right, variable) {
+	for _, path := range left {
+		if !slices.ContainsFunc(right, path.Equal) {
 			return false
 		}
 	}
 	return true
 }
 
-// intersectReassignedMapKeyVars returns the variables present in both sets: a key reassignment
-// only exempts a consumer from a `delete` match if it happens on every path to the consumption.
-func intersectReassignedMapKeyVars(left, right []*types.Var) []*types.Var {
-	var out []*types.Var
-	for _, variable := range left {
-		if slices.Contains(right, variable) {
-			out = append(out, variable)
+// AddReassignedVarPath returns a canonical set containing existing plus path, dropping any
+// longer path already covered by a shorter prefix (e.g., adding `[s]` subsumes `[s, k]`).
+func AddReassignedVarPath(existing []VarPath, path VarPath) []VarPath {
+	for _, cur := range existing {
+		if path.HasPrefix(cur) {
+			return existing
+		}
+	}
+	out := make([]VarPath, 0, len(existing)+1)
+	for _, cur := range existing {
+		if cur.HasPrefix(path) {
+			continue
+		}
+		out = append(out, cur)
+	}
+	return append(out, path)
+}
+
+// intersectReassignedMapKeyVars returns the canonical meet of two reassigned-path sets: if one
+// branch overwrote `[s]` and the other overwrote `[s, k]`, both branches overwrote `[s, k]`, so
+// `[s, k]` is kept (exempting `delete(s.m, s.k)` without exempting `clear(s.m)`).
+func intersectReassignedMapKeyVars(left, right []VarPath) []VarPath {
+	var out []VarPath
+	for _, lp := range left {
+		for _, rp := range right {
+			if lp.HasPrefix(rp) {
+				out = AddReassignedVarPath(out, lp)
+			} else if rp.HasPrefix(lp) {
+				out = AddReassignedVarPath(out, rp)
+			}
 		}
 	}
 	return out
