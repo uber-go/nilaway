@@ -303,27 +303,33 @@ func (v *localVars) mayBePointedTo(variable *types.Var) bool {
 }
 
 // addressTakenVars returns the variables whose address, or the address of a part of them, is
-// taken in body, explicitly or by calling a pointer-receiver method.
+// taken in body: explicitly, by calling a pointer-receiver method, or by slicing an array.
 func addressTakenVars(body *ast.BlockStmt, info *types.Info) map[*types.Var]struct{} {
-	taken := make(map[*types.Var]struct{})
-	record := func(expr ast.Expr) {
-		if variable, _ := addressedVar(info, expr); variable != nil {
-			taken[variable] = struct{}{}
-		}
-	}
+	var operands []ast.Expr
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.UnaryExpr:
 			if node.Op == token.AND {
-				record(node.X)
+				operands = append(operands, node.X)
 			}
 		case *ast.SelectorExpr:
 			if takesAddressImplicitly(node, info) {
-				record(node.X)
+				operands = append(operands, node.X)
+			}
+		case *ast.SliceExpr:
+			if _, ok := info.TypeOf(node.X).Underlying().(*types.Array); ok {
+				operands = append(operands, node.X)
 			}
 		}
 		return true
 	})
+
+	taken := make(map[*types.Var]struct{})
+	for _, operand := range operands {
+		if variable, _ := addressedVar(info, operand); variable != nil {
+			taken[variable] = struct{}{}
+		}
+	}
 	return taken
 }
 

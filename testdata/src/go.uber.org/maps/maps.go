@@ -1886,3 +1886,65 @@ func testDeleteGlobalKeyReassignedThroughPointer(p *string) {
 		print(*m[globalMapKey]) // safe if p points to globalMapKey
 	}
 }
+
+var globalKeyHolder = &keyHolder{k: "x"}
+
+func testDeleteGlobalPointerFieldKeyReassigned() {
+	p := &globalKeyHolder.k
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[globalKeyHolder.k]; ok {
+		delete(m, globalKeyHolder.k)
+		*p = "y"
+		print(*m[globalKeyHolder.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteAliasedPointerFieldKeyReassigned(h *keyHolder) {
+	p := h
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		p.k = "y"
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteAliasedPointerKeyHolderReassigned(h *keyHolder) {
+	p := h
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		*p = keyHolder{k: "y"}
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteSlicedArrayKeyReassigned() {
+	keys := [1]string{"x"}
+	s := keys[:]
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		s[0] = "y"
+		print(*m[keys[0]]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeletePointerFieldKeyUnrelatedWrite(h *keyHolder, out *int) {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		*out = 1
+		print(*m[h.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeletePointerKeyFieldWritten(h *keyHolder) {
+	m := map[*keyHolder]*int{h: new(int)}
+	p := h
+	if _, ok := m[h]; ok {
+		delete(m, h)
+		p.k = "y"    // the key is the pointer itself, which does not change
+		print(*m[h]) //want "nilable value dereferenced"
+	}
+}

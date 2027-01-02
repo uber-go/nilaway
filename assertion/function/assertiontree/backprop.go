@@ -392,19 +392,32 @@ func keyMayChange(
 				return true
 			}
 		}
+		// Storage the key reads through a pointer or a slice may have other names. The write can
+		// cover a part of it or a larger value around it.
+		info := rootNode.Pass().TypesInfo
+		for _, location := range locationSubexprs(rootNode, key, nil) {
+			if _, indirect := addressedVar(info, location); !indirect {
+				continue
+			}
+			if typ := info.TypeOf(location); typ != nil &&
+				(mayContainType(typ, written) || mayContainType(written, typ)) {
+				return true
+			}
+		}
 	}
 	return false
 }
 
 // writesThroughPointer reports whether assigning to target writes through a pointer, as in `*p`,
-// `p.f`, or `p[i]` for a pointer p, or `s.f` for a field f promoted through an embedded pointer.
+// `p.f`, or `p[i]` for a pointer or slice p, or `s.f` for a field f promoted through an embedded
+// pointer.
 func writesThroughPointer(info *types.Info, target ast.Expr) bool {
 	_, indirect := addressedVar(info, target)
 	return indirect
 }
 
 // addressedVar returns the variable whose own storage holds the location denoted by expr, if any.
-// indirect is true if the location is reached through a pointer instead.
+// indirect is true if the location is reached through a pointer or a slice instead.
 func addressedVar(info *types.Info, expr ast.Expr) (variable *types.Var, indirect bool) {
 	for {
 		switch e := ast.Unparen(expr).(type) {
@@ -426,7 +439,7 @@ func addressedVar(info *types.Info, expr ast.Expr) (variable *types.Var, indirec
 			expr = e.X
 		case *ast.IndexExpr:
 			switch types.Unalias(info.TypeOf(e.X)).Underlying().(type) {
-			case *types.Pointer:
+			case *types.Pointer, *types.Slice:
 				return nil, true
 			case *types.Array:
 				expr = e.X
