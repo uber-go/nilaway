@@ -95,7 +95,9 @@ func groupConflicts(allConflicts []conflict, pass *analysishelper.EnhancedPass) 
 				// 	}
 				// ```
 				// Here, the two error messages are exactly the same, but they should not be grouped together as they are
-				// from different functions. To handle such cases, we prepend the enclosing function name to the key.
+				// from different functions. To handle such cases, we prepend the position of the enclosing function to the
+				// key. The function name is not enough, since methods of different types can share a name, and a package
+				// can have multiple `init` functions.
 				conf := pass.ResultOf[config.Analyzer].(*config.Config)
 				for _, file := range pass.Files {
 					fileName := tokenhelper.RelToCwd(pass.Fset.Position(file.FileStart).Filename)
@@ -105,12 +107,12 @@ func groupConflicts(allConflicts []conflict, pass *analysishelper.EnhancedPass) 
 					}
 					for _, decl := range file.Decls {
 						// Check if the conflict position falls within the function's position range. If so, update the key to
-						// include the function name, and end the traversal.
+						// include the function position, and end the traversal.
 						if fd, ok := decl.(*ast.FuncDecl); ok {
 							functionStart := pass.Fset.Position(fd.Pos()).Offset
 							functionEnd := pass.Fset.Position(fd.End()).Offset
 							if c.position.Offset >= functionStart && c.position.Offset <= functionEnd {
-								key = fd.Name.Name + ":" + key
+								key = fmt.Sprintf("%s:%d:%s", fileName, functionStart, key)
 								break
 							}
 						}
