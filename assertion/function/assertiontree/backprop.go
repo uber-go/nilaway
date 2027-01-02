@@ -483,6 +483,10 @@ func mayContainType(typ, part types.Type) bool {
 // inside them. Literals, constants, package names, and function names are not locations and are
 // skipped, as is the field name of a selector (the selector chain itself is the location).
 func locationSubexprs(rootNode *RootAssertionNode, expr ast.Expr, out []ast.Expr) []ast.Expr {
+	// A compile-time constant, such as the length of an array, reads no location.
+	if rootNode.Pass().TypesInfo.Types[expr].Value != nil {
+		return out
+	}
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		if _, ok := rootNode.ObjectOf(expr).(*types.Var); ok && expr.Name != "_" {

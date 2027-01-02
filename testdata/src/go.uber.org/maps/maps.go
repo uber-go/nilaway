@@ -1948,3 +1948,12 @@ func testDeletePointerKeyFieldWritten(h *keyHolder) {
 		print(*m[h]) //want "nilable value dereferenced"
 	}
 }
+
+func testDeleteConstantLenKeyUnrelatedWrite(h *struct{ a [1]int }, out *int) {
+	m := map[int]*int{1: new(int)}
+	if _, ok := m[len(h.a)]; ok {
+		delete(m, len(h.a))
+		*out = 2            // len(h.a) is always 1
+		print(*m[len(h.a)]) //want "nilable value dereferenced"
+	}
+}
