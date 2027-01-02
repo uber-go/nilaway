@@ -2128,6 +2128,17 @@ func testDeleteMultiAssignStructWithArray() {
 	}
 }
 
+func testDeleteMultiAssignSelfArrayAliasedBySlice() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	a := [1]string{"x"}
+	s := a[:]
+	if _, ok := m[a[0]]; ok {
+		delete(m, a[0])
+		a, s[0] = a, "y"
+		print(*m[a[0]]) // safe: writing s[0] updates a[0]
+	}
+}
+
 func testDeleteUninitializedVarAssignedConst() {
 	m := map[string]*int{"": new(int), "x": new(int)}
 	var k string

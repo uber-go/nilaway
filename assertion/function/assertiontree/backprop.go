@@ -370,17 +370,19 @@ func isValuePreservingAssign(rootNode *RootAssertionNode, stmt *ast.AssignStmt, 
 
 // canSkipSelfAssignLane reports whether skipping lane i of stmt is safe from aliasing writes in
 // other lanes of the same parallel assignment (e.g., `keys[0], alias[0] = keys[0], "y"`,
-// `k, *p = k, "y"` where `p := &k`, `_, keys[0] = mutate(), keys[0]`, or
-// `s[0], a = s[0], [1]string{"y"}` where `s := a[:]`). Tracked local variables cannot be aliased,
-// while any other target is kept conservative unless every other RHS is free of calls/receives
-// and every other LHS is blank or a tracked local that contains no array storage.
+// `k, *p = k, "y"` where `p := &k`, `_, keys[0] = mutate(), keys[0]`,
+// `s[0], a = s[0], [1]string{"y"}`, or `a, s[0] = a, "y"` where `s := a[:]`). Tracked local
+// variables without array storage cannot be aliased, while any other target (including tracked
+// arrays or structs containing arrays) is kept conservative unless every other RHS is free of
+// calls/receives and every other LHS is blank or a tracked local that contains no array storage.
 func canSkipSelfAssignLane(
 	rootNode *RootAssertionNode, stmt *ast.AssignStmt, i int, lhs ast.Expr,
 ) bool {
-	if len(stmt.Lhs) == 1 || rootNode.isTrackedOperand(lhs) {
+	info := rootNode.Pass().TypesInfo
+	if len(stmt.Lhs) == 1 ||
+		(rootNode.isTrackedOperand(lhs) && !containsArrayType(info.TypeOf(lhs))) {
 		return true
 	}
-	info := rootNode.Pass().TypesInfo
 	for j, other := range stmt.Lhs {
 		if j == i {
 			continue
