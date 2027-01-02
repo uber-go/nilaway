@@ -78,3 +78,12 @@ func fooThatConsumesErrs() interface{} {
 
 // external is only a function declaration whose body is defined outside Go (e.g., assembly).
 func external(v *int) *int
+
+// A handwritten contract on a bodyless declaration has no return triggers to duplicate.
+// nilable(result 0)
+// contract(nonnil -> nonnil)
+func externalWithContract(v *int) *int
+
+func testExternalWithContract() {
+	print(*externalWithContract(nil)) //want "result 0 of `externalWithContract.*` dereferenced"
+}

@@ -167,6 +167,18 @@ type ArgLocAndVal struct {
 	Val      Val
 }
 
+// ShallowResult returns the explicit shallow result annotation at this call and
+// whether it comes from the declaration. An inline annotation takes precedence.
+func (m *ObservedMap) ShallowResult(call CallSite, index int) (value Val, fromDecl bool) {
+	if inline := m.funcCallSiteRetAnnMap[call]; index >= 0 && index < len(inline) && inline[index].IsNilableSet {
+		return inline[index], false
+	}
+	if decl := m.funcRetAnnMap[call.Fun]; index >= 0 && index < len(decl) && decl[index].IsNilableSet {
+		return decl[index], true
+	}
+	return EmptyVal, false
+}
+
 // Range calls the passed function `op` on each annotation site in this map that has
 // is<Deep?>NilableSet true.
 func (m *ObservedMap) Range(op func(key Key, isDeep bool, val bool)) {

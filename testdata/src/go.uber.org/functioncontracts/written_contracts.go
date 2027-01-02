@@ -61,3 +61,63 @@ func inferredBarUnnamedParam2() {
 	b2 := fooUnnamedParam(a2)
 	print(*b2) // No error here.
 }
+
+// A contract that does not imply a nonnil result must keep the shared return site.
+// contract(nonnil -> _)
+func otherParamContract(x *int) *int {
+	return nil
+}
+
+func testOtherParamContract() {
+	print(*otherParamContract(nil)) // want "result 0 of `otherParamContract.*` dereferenced"
+}
+
+type contractError struct{}
+
+func (*contractError) Error() string { return "failed" }
+
+// contract(nonnil -> nonnil)
+func writtenErrorResult(p *int) error {
+	if p == nil {
+		return nil
+	}
+	return &contractError{}
+}
+
+func testWrittenErrorResult() {
+	writtenErrorResult(nil).Error() // want "result 0 of `writtenErrorResult.*` called"
+	writtenErrorResult(new(int)).Error()
+	if err := writtenErrorResult(nil); err != nil {
+		err.Error()
+	}
+}
+
+// nilable(result 0)
+// contract(nonnil -> nonnil)
+func annotatedResult(p *int) *int {
+	return new(int)
+}
+
+func testAnnotatedResult() {
+	print(*annotatedResult(nil)) // want "result 0 of `annotatedResult.*` dereferenced"
+}
+
+func testResultOverride() {
+	a := annotatedResult(nil)
+	b := annotatedResult(nil) // nonnil(result 0)
+	print(*a)                 // want "result 0 of `annotatedResult.*` dereferenced"
+	print(*b)
+}
+
+func testResultOverrideFirst() {
+	a := annotatedResult(nil) // nonnil(result 0)
+	b := annotatedResult(nil)
+	print(*a)
+	print(*b) // want "result 0 of `annotatedResult.*` dereferenced"
+}
+
+func testMatchingResults() {
+	if annotatedResult(nil) != nil {
+		print(*annotatedResult(nil))
+	}
+}

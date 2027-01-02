@@ -20,7 +20,9 @@ import (
 	"go/types"
 
 	"go.uber.org/nilaway/annotation"
+	"go.uber.org/nilaway/util/analysishelper"
 	"go.uber.org/nilaway/util/typeshelper"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 )
 
 type funcAssertionNode struct {
@@ -29,9 +31,7 @@ type funcAssertionNode struct {
 	// declaring identifier for this function
 	decl *types.Func
 	args []ast.Expr
-	// call identifies the source call. With -experimental-struct-init-v2 enabled, shallowEqNodes
-	// uses its position to distinguish nodes only when the result has a unique whole-result
-	// parameter source.
+	// call identifies the source call for result annotations and parameter-sourced results.
 	call *ast.CallExpr
 }
 
@@ -56,11 +56,7 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 		return &annotation.ProduceTriggerNever{}
 	}
 
-	// For a call to a method whose contract is about its receiver (e.g., `x.foo()`, which is
-	// tracked here since it has no arguments), the result flows from a new return site at the call
-	// site, same as in getFuncReturnProducers.
-	if root := f.Root(); root != nil && f.call != nil &&
-		f.decl.Signature().Params().Len() == 0 && root.hasCallSiteContract(f.decl, f.call) {
+	if root := f.Root(); root != nil && f.hasCallSiteReturn(root) {
 		return &annotation.FuncReturn{
 			TriggerIfNilable: &annotation.TriggerIfNilable{
 				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.CallSiteLocationOf(f.call))}}
@@ -74,6 +70,32 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 	return &annotation.FuncReturn{
 		TriggerIfNilable: &annotation.TriggerIfNilable{
 			Ann: annotation.RetKeyFromRetNum(f.decl, 0)}}
+}
+
+// hasCallSiteReturn reports whether a tracked call such as f(nil) can use a return
+// trigger duplicated by duplicateFullTriggersFromContractedFunctionsToCallers.
+func (f *funcAssertionNode) hasCallSiteReturn(root *RootAssertionNode) bool {
+	if f.call == nil || f.decl.Pkg() != root.Pass().Pkg || !root.hasCallSiteContract(f.decl, f.call) {
+		return false
+	}
+	// A single error result uses UseAsErrorResult, which is not duplicated as a UseAsReturn.
+	if typeshelper.FuncIsErrReturning(f.decl.Signature()) {
+		return false
+	}
+	// A bodyless declaration can have a handwritten contract but no return triggers.
+	fn := root.Pass().ResultOf[buildssa.Analyzer].(*buildssa.SSA).Pkg.Prog.FuncValue(f.decl)
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	// Declaration annotations constrain the shared return, not its duplicates.
+	_, fromDecl := f.resultAnnotation(root)
+	return !fromDecl
+}
+
+func (f *funcAssertionNode) resultAnnotation(root *RootAssertionNode) (annotation.Val, bool) {
+	annotations := root.Pass().ResultOf[annotation.Analyzer].(*analysishelper.Result[*annotation.ObservedMap])
+	site := annotation.CallSite{Fun: f.decl, Location: root.CallSiteLocationOf(f.call)}
+	return annotations.Res.ShallowResult(site, 0)
 }
 
 // BuildExpr for a function node adds that function to `expr` as a method call
@@ -91,11 +113,10 @@ func (f *funcAssertionNode) BuildExpr(expr ast.Expr) ast.Expr {
 			Sel: root.GetDeclaringIdent(f.decl),
 		}
 	}
-	return &ast.CallExpr{
-		Fun:      genFunc(),
-		Lparen:   0,
-		Args:     f.args,
-		Ellipsis: 0,
-		Rparen:   0,
+	call := &ast.CallExpr{Fun: genFunc(), Args: f.args}
+	if f.call != nil {
+		// ProcessEntry looks this call up again using its original annotation site.
+		call.Lparen = f.call.Lparen
 	}
+	return call
 }

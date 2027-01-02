@@ -73,7 +73,8 @@ func (r *RootAssertionNode) HasContract(funcObj *types.Func) bool {
 // hasCallSiteContract returns if the given call to funcObj applies the contracts of funcObj, i.e.,
 // whether the call uses call-site annotation sites for the contract input and the results.
 func (r *RootAssertionNode) hasCallSiteContract(funcObj *types.Func, call *ast.CallExpr) bool {
-	if !r.HasContract(funcObj) {
+	// Match findCallsToContractedFunctions: other written contracts do not get call-site triggers.
+	if !r.functionContext.funcContracts.HasOnlyNonNilToNonNil(funcObj) {
 		return false
 	}
 	if funcObj.Signature().Params().Len() > 0 {
@@ -1508,6 +1509,14 @@ func (r *RootAssertionNode) shallowEqNodes(left, right AssertionNode) bool {
 			if !r.eqStable(left.args[i], right.args[i]) {
 				return false
 			}
+		}
+		// An inline override on one call must not change the result of another.
+		// Keep matching equivalent calls so a nil check can guard a repeated call.
+		if left.call != nil && right.call != nil && left.call.Lparen != right.call.Lparen &&
+			r.functionContext.funcContracts.HasOnlyNonNilToNonNil(left.decl) {
+			leftResult, _ := left.resultAnnotation(r)
+			rightResult, _ := right.resultAnnotation(r)
+			return leftResult.IsNilableSet == rightResult.IsNilableSet && leftResult.IsNilable == rightResult.IsNilable
 		}
 	case *indexAssertionNode:
 		right, ok := right.(*indexAssertionNode)
