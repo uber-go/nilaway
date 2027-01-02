@@ -16,8 +16,6 @@ package functioncontracts
 
 import (
 	"go/token"
-	"go/types"
-	"maps"
 
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/ssa"
@@ -47,10 +45,9 @@ func inferContracts(fn *ssa.Function) Contracts {
 		return nil
 	}
 
-	nilnessTableSetByBB := make(map[*ssa.BasicBlock]nilnessTableSet)
 	// No need of an expensive dataflow analysis if we can derive contracts from the return
 	// instructions directly.
-	if ctrs := deriveContracts(retInstrs, fn, nilnessTableSetByBB); len(ctrs) != 0 {
+	if ctrs := deriveContracts(retInstrs, fn, nil, nil); len(ctrs) != 0 {
 		return ctrs
 	}
 
@@ -58,53 +55,65 @@ func inferContracts(fn *ssa.Function) Contracts {
 
 	// Add the entry block to the queue.
 	// TODO: visit fn.Recover.
+	blocks := make([]nilnessTableSet, len(fn.Blocks))
+	seen := make([]bool, len(fn.Blocks))
 	queue := []*ssa.BasicBlock{fn.Blocks[0]}
+	var staged []nilnessTable
+
 	for len(queue) > 0 {
 		b := queue[0]
 		queue = queue[1:]
 
-		tables, seen := nilnessTableSetByBB[b]
 		if b == fn.Blocks[0] {
 			// The entry path is reachable even before we learn any facts.
 			// Keep it at merges alongside paths with known phi inputs.
-			tables = nilnessTableSet{emptyTable}
+			staged = append(staged, emptyTable)
 		}
-		var isUpdated bool
-		for i, pred := range b.Preds {
-			// Unvisited and unreachable predecessors have no states to transfer.
-			for _, table := range nilnessTableSetByBB[pred] {
-				learned, ok := learnNilness(b, pred, table)
-				if !ok {
+		// Stage incoming tables before updating blocks[b.Index] so self-loops read a fixed snapshot.
+		for predecessorIndex, predecessor := range b.Preds {
+			predecessorTables := blocks[predecessor.Index].tables
+			if len(predecessorTables) == 0 {
+				// Unvisited and unreachable predecessors have no states to transfer.
+				continue
+			}
+			condition := branch(predecessor)
+			for _, table := range predecessorTables {
+				learnedValue, learnedNilness, reachable := evalBranch(b, condition, table)
+				if !reachable {
 					continue
 				}
 				incoming := table
-				if len(learned) != 0 {
-					incoming = maps.Clone(table)
-					maps.Copy(incoming, learned)
+				if learnedValue != nil {
+					incoming = table.clone()
+					incoming.setNilness(learnedValue, learnedNilness)
 				}
-				for _, next := range incoming.enterBlock(b, i, param) {
-					var added bool
-					tables, added = add(tables, next)
-					// A later duplicate must not hide an earlier new table.
-					isUpdated = isUpdated || added
-				}
+				staged = enterBlock(staged, b, predecessorIndex, param, incoming)
 			}
 		}
 
+		var isUpdated bool
+		set := &blocks[b.Index]
+		for _, next := range staged {
+			if set.add(next) {
+				isUpdated = true
+			}
+		}
+		staged = staged[:0]
+
 		// Visit successors on the first visit or when any predecessor added a state.
-		if seen && !isUpdated {
+		if seen[b.Index] && !isUpdated {
 			continue
 		}
-		nilnessTableSetByBB[b] = tables
+		seen[b.Index] = true
 
 		// Saved tables are never removed or modified. A counterexample at a return
 		// therefore cannot be repaired by propagating more states through the graph.
-		if blockHasContractCounterexample(b, param, tables) {
+		if blockHasContractCounterexample(b, param, set) {
 			return nil
 		}
 
 		// TODO: nicely handle exponential explosion of tables.
-		if len(tables) >= _maxNumTablesPerBlock {
+		if len(set.tables) >= _maxNumTablesPerBlock {
 			// Too many tables, we should give up inferring contracts for this function.
 			return nil
 		}
@@ -113,21 +122,24 @@ func inferContracts(fn *ssa.Function) Contracts {
 		queue = append(queue, b.Succs...)
 	}
 
-	return deriveContracts(retInstrs, fn, nilnessTableSetByBB)
+	return deriveContracts(retInstrs, fn, blocks, seen)
 }
 
-// learnNilness returns the nilness facts to add on the edge from pred to succ
-// and whether that edge is reachable given table.
-func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable) (nilnessTable, bool) {
-	lTable := nilnessTable{} // learned nilnessTable
-	eqSucc, neSucc, binOp := branch(pred)
-	if binOp == nil || eqSucc == nil || neSucc == nil {
-		// TODO: only binOp == nil is sufficient, but nilaway would not be happy with it.
-		return lTable, true
+type branchCondition struct {
+	equalSuccessor    *ssa.BasicBlock
+	notEqualSuccessor *ssa.BasicBlock
+	binOp             *ssa.BinOp
+}
+
+// evalBranch reports whether the edge to successor is reachable under condition and table,
+// along with any newly learned nilness fact.
+func evalBranch(successor *ssa.BasicBlock, condition branchCondition, table nilnessTable) (ssa.Value, nilness, bool) {
+	if condition.binOp == nil {
+		return nil, unknown, true
 	}
 
 	// Put the known operand first if only one has known nilness.
-	x, y := binOp.X, binOp.Y
+	x, y := condition.binOp.X, condition.binOp.Y
 	xnil, ynil := table.nilnessOf(x), table.nilnessOf(y)
 	if xnil == unknown {
 		y = x
@@ -137,16 +149,59 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 	switch {
 	case ynil != unknown:
 		// Two nonnil values can differ. Only two nil values must be equal.
-		if (succ == eqSucc && xnil != ynil) || (succ == neSucc && xnil == isnil && ynil == isnil) {
-			return lTable, false
+		if (successor == condition.equalSuccessor && xnil != ynil) || (successor == condition.notEqualSuccessor && xnil == isnil && ynil == isnil) {
+			return nil, unknown, false
 		}
-	case succ == eqSucc && xnil != unknown:
-		lTable.expandNilness(y, xnil)
-	case succ == neSucc && xnil == isnil:
+	case successor == condition.equalSuccessor && xnil != unknown:
+		return y, xnil, true
+	case successor == condition.notEqualSuccessor && xnil == isnil:
 		// Only inequality with nil proves the other operand is nonnil.
-		lTable.expandNilness(y, isnonnil)
+		return y, isnonnil, true
 	}
-	return lTable, true
+	return nil, unknown, true
+}
+
+// enterBlock appends the states on entry to b along b.Preds[predecessorIndex] to destination.
+func enterBlock(destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex int, param *ssa.Parameter, incoming nilnessTable) []nilnessTable {
+	next := incoming.clone()
+	if !next.isEmpty() {
+		// Instructions in b produce fresh values on each loop iteration.
+		for _, instr := range b.Instrs {
+			if value, ok := instr.(ssa.Value); ok {
+				next.deleteEntry(value)
+			}
+		}
+	}
+
+	// Phis execute in parallel. Read all operands from incoming,
+	// including any previous values of phis in b.
+	var paramPhis []*ssa.Phi
+	for _, instr := range b.Instrs {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		input := phi.Edges[predecessorIndex]
+		if state := incoming.nilnessOf(input); state != unknown {
+			next.setEntry(phi, state)
+		} else if input == param {
+			paramPhis = append(paramPhis, phi)
+		}
+	}
+	if len(paramPhis) == 0 {
+		return append(destination, next)
+	}
+
+	// A phi that copies the parameter must have the same nilness as the
+	// parameter. Two independent unknowns would lose this relationship.
+	nilParam := next.clone()
+	next.setEntry(param, isnonnil)
+	nilParam.setEntry(param, isnil)
+	for _, phi := range paramPhis {
+		next.setEntry(phi, isnonnil)
+		nilParam.setEntry(phi, isnil)
+	}
+	return append(destination, next, nilParam)
 }
 
 // deriveContracts checks nilness of parameter and return values at every exit block to infer
@@ -154,7 +209,8 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 func deriveContracts(
 	retInstrs []*ssa.Return,
 	fn *ssa.Function,
-	nilnessTableSetByBB map[*ssa.BasicBlock]nilnessTableSet,
+	blocks []nilnessTableSet,
+	seen []bool,
 ) Contracts {
 	// TODO: verify other or multiple param/return contracts in the future; for now we consider
 	//  contract(nonnil->nonnil) only.
@@ -170,11 +226,11 @@ func deriveContracts(
 	for _, retInstr := range retInstrs {
 		// b ends with a return
 		ret := retInstr.Results[0]
-		tables := newNilnessTableSet()
-		if r, ok := nilnessTableSetByBB[retInstr.Block()]; ok {
-			tables = r
+		var tables []nilnessTable
+		if blocks != nil && seen != nil && seen[retInstr.Block().Index] {
+			tables = blocks[retInstr.Block().Index].tables
 		} else {
-			tables, _ = add(tables, nilnessTable{})
+			tables = []nilnessTable{{}}
 		}
 		for _, table := range tables {
 			totalChoices++
@@ -253,7 +309,7 @@ func contractParam(fn *ssa.Function) *ssa.Parameter {
 
 // blockHasContractCounterexample reports whether a return block contains a state
 // that rules out nonnil->nonnil.
-func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, tables nilnessTableSet) bool {
+func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, set *nilnessTableSet) bool {
 	if len(b.Instrs) == 0 {
 		return false
 	}
@@ -264,7 +320,7 @@ func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, tables n
 	}
 
 	result := ret.Results[0]
-	for _, table := range tables {
+	for _, table := range set.tables {
 		paramNilness := table.nilnessOf(param)
 		resultNilness := table.nilnessOf(result)
 		if isContractCounterexample(param, result, paramNilness, resultNilness) {
@@ -296,244 +352,26 @@ func getReturnInstrs(fn *ssa.Function) []*ssa.Return {
 	return returnInstrs
 }
 
-// branch reports whether we can make a branch and learn nilness from the true and false successor.
-// The function returns equal, not-equal successor and the binary operation iff
-//
-//	(1) b ends with an equality or inequality comparison;
-//	(2) the operands can have nil as a valid value;
-//
-// Otherwise, the function returns all nil.
-func branch(b *ssa.BasicBlock) (*ssa.BasicBlock, *ssa.BasicBlock, *ssa.BinOp) {
+// branch returns b's trailing == or != condition on nilable operands, or a zero branchCondition.
+func branch(b *ssa.BasicBlock) branchCondition {
+	if len(b.Instrs) == 0 {
+		return branchCondition{}
+	}
 	ifInstr, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 	if !ok {
-		return nil, nil, nil
+		return branchCondition{}
 	}
 	binOp, ok := ifInstr.Cond.(*ssa.BinOp)
 	// Check only one operand is sufficient since the two operands must have the same type.
 	if !ok || typeshelper.TypeBarsNilness(binOp.X.Type()) {
 		// not a binary comparison or the type cannot have nil as a value.
-		return nil, nil, nil
+		return branchCondition{}
 	}
 	switch binOp.Op {
 	case token.EQL:
-		return b.Succs[0], b.Succs[1], binOp
+		return branchCondition{equalSuccessor: b.Succs[0], notEqualSuccessor: b.Succs[1], binOp: binOp}
 	case token.NEQ:
-		return b.Succs[1], b.Succs[0], binOp
+		return branchCondition{equalSuccessor: b.Succs[1], notEqualSuccessor: b.Succs[0], binOp: binOp}
 	}
-	return nil, nil, nil
-}
-
-// isBuiltinAppendCall reports if the call is a call to builtin append.
-func isBuiltinAppendCall(v *ssa.Call) bool {
-	// TODO: consider merge this and assertion.BuiltinAppend
-	bi, ok := v.Call.Value.(*ssa.Builtin)
-	if !ok {
-		return false
-	}
-	return bi.Name() == "append"
-}
-
-type nilness int
-
-const (
-	isnonnil         = -1
-	unknown  nilness = 0
-	isnil            = 1
-)
-
-var nilnessStrings = []string{"non-nil", "unknown", "nil"}
-
-func (n nilness) String() string { return nilnessStrings[n+1] }
-
-type nilnessTable map[ssa.Value]nilness
-
-// nilnessOf reports whether v is definitely nil, definitely not nil, or unknown given the nilness
-// table.
-// Adapted from org_golang_x_tools/go/analysis/passes/nilness/nilness.go
-func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
-	switch v := v.(type) {
-	// unwrap ChangeInterface and Slice values recursively, to detect if underlying values have any
-	// facts recorded or are otherwise known with regard to nilness.
-	//
-	// This work must be in addition to expanding facts about ChangeInterfaces during
-	// inference/fact gathering because this covers cases where the nilness of a value is
-	// intrinsic, rather than based on inferred facts, such as a zero value interface variable.
-	// That said, this work alone would only inform us when facts are about underlying values,
-	// rather than outer values, when the analysis is transitive in both directions.
-	case *ssa.ChangeInterface:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
-			return underlying
-		}
-	case *ssa.MakeInterface:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
-			return underlying
-		}
-	case *ssa.Slice:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
-			return underlying
-		}
-	case *ssa.SliceToArrayPointer:
-		nn := t.nilnessOf(v.X)
-		// Get the length of underlying array pointer of slice
-		if v.Type().(*types.Pointer).Elem().Underlying().(*types.Array).Len() > 0 {
-			if nn == isnil {
-				// We know that *(*[1]byte)(nil) is going to panic because of the conversion. So
-				// return unknown to the caller, prevent useless nil deference reporting due to *
-				// operator.
-				return unknown
-			}
-			// Otherwise, the conversion will yield a non-nil pointer to array. Note that the
-			// instruction can still panic if array length greater than slice length. If the value
-			// is used by another instruction, that instruction can assume the panic did not happen
-			// when that instruction is reached.
-			return isnonnil
-		}
-		// In case array length is zero, the conversion result depends on nilness of the slice.
-		if nn != unknown {
-			return nn
-		}
-	case *ssa.Call:
-		if !isBuiltinAppendCall(v) {
-			break
-		}
-		// append(s, x) always returns a nonnil.
-		if len(v.Call.Args) > 1 {
-			return isnonnil
-		}
-		// append(s) depends on the nilability of s.
-		return t.nilnessOf(v.Call.Args[0])
-	}
-
-	// Is value intrinsically nil or non-nil?
-	switch v := v.(type) {
-	case *ssa.Alloc,
-		*ssa.FieldAddr,
-		*ssa.FreeVar,
-		*ssa.Function,
-		*ssa.Global,
-		*ssa.IndexAddr,
-		*ssa.MakeChan,
-		*ssa.MakeClosure,
-		*ssa.MakeMap,
-		*ssa.MakeSlice:
-		return isnonnil
-	case *ssa.Const:
-		if v.IsNil() {
-			return isnil // nil or zero value of a pointer-like type
-		}
-		return unknown // non-pointer
-	}
-
-	// Search table for the value.
-	if nn, ok := t[v]; ok {
-		return nn
-	}
-
-	// TODO: When we see a pointer indirection, we can check if the indirection of the same pointer
-	//  has been saved in the table. If so, we can use the saved value.
-	return unknown
-}
-
-// expandNilness takes a single known nilness and learn the set of nilness that can be known
-// about it or any of its related values. Some operations, like ChangeInterface, have transitive
-// nilness, such that if you know the underlying value is nil, you also know the value itself is
-// nil, and vice versa. This operation allows callers to match on any of the related values in
-// analyses, rather than just the one form of the value that happened to appear in a comparison.
-//
-// This work must be in addition to unwrapping values within nilnessOf because while this work
-// helps give facts about transitively known values based on inferred facts, the recursive check
-// within nilnessOf covers cases where nilness facts are intrinsic to the underlying value, such as
-// a zero value interface variables.
-//
-// ChangeInterface is the only expansion currently supported, but others, like Slice, could be
-// added. At this time, this tool does not check slice operations in a way this expansion could
-// help, for example:
-//
-// var s []string
-//
-//	if s0 := s[:0]; s0 == nil {
-//	  fmt.Println("s0 and s are both nil.")
-//	}
-//
-// Adapted from org_golang_x_tools/go/analysis/passes/nilness/nilness.go
-func (t nilnessTable) expandNilness(val ssa.Value, nn nilness) {
-	if _, ok := t[val]; ok {
-		// Don't reprocess.
-		return
-	}
-	t[val] = nn
-	switch v := val.(type) {
-	case *ssa.ChangeInterface:
-		t.expandNilness(v.X, nn)
-	case *ssa.MakeInterface:
-		t.expandNilness(v.X, nn)
-	case *ssa.Call:
-		if isBuiltinAppendCall(v) && len(v.Call.Args) == 1 {
-			// append(s) always has the same nilness as s.
-			t.expandNilness(v.Call.Args[0], nn)
-		}
-	}
-}
-
-// enterBlock computes the states on entry to b along b.Preds[predIndex].
-func (t nilnessTable) enterBlock(b *ssa.BasicBlock, predIndex int, param *ssa.Parameter) nilnessTableSet {
-	next := make(nilnessTable, len(t))
-	for v, n := range t {
-		// Instructions in b produce fresh values on each loop iteration.
-		if instr, ok := v.(ssa.Instruction); ok && instr.Block() == b {
-			continue
-		}
-		next[v] = n
-	}
-
-	// Phis execute in parallel. Read all operands from the incoming state,
-	// including any previous values of phis in this block.
-	var paramPhis []*ssa.Phi
-	for _, instr := range b.Instrs {
-		phi, ok := instr.(*ssa.Phi)
-		if !ok {
-			break
-		}
-		input := phi.Edges[predIndex]
-		if n := t.nilnessOf(input); n != unknown {
-			next[phi] = n
-		} else if input == param {
-			paramPhis = append(paramPhis, phi)
-		}
-	}
-	if len(paramPhis) == 0 {
-		return nilnessTableSet{next}
-	}
-
-	// A phi that copies the parameter must have the same nilness as the
-	// parameter. Two independent unknowns would lose this relationship.
-	nilParam := maps.Clone(next)
-	next[param], nilParam[param] = isnonnil, isnil
-	for _, phi := range paramPhis {
-		next[phi], nilParam[phi] = isnonnil, isnil
-	}
-	return nilnessTableSet{next, nilParam}
-}
-
-// contains reports whether s already has a table with the same keys and values.
-func (s nilnessTableSet) contains(t nilnessTable) bool {
-	for _, v := range s {
-		if maps.Equal(v, t) {
-			return true
-		}
-	}
-	return false
-}
-
-type nilnessTableSet []nilnessTable
-
-func add(s nilnessTableSet, t nilnessTable) (nilnessTableSet, bool) {
-	if s.contains(t) {
-		return s, false
-	}
-	return append(s, t), true
-}
-
-func newNilnessTableSet() nilnessTableSet {
-	return make(nilnessTableSet, 0)
+	return branchCondition{}
 }
