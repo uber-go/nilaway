@@ -58,6 +58,255 @@ func retPtrAndErr2(i int) (*int, error) {
 	return &i, retNilErr2()
 }
 
+func testLoopErrorGuard() int {
+	var value *int
+	var err error
+	sum := 0
+	for i := 0; i < 3; i++ {
+		switch i {
+		case 0:
+			value, err = retPtrAndErr2(0)
+		default:
+			value, err = retPtrAndErr2(1)
+		}
+		if err != nil {
+			return 0
+		}
+		sum += *value
+	}
+	return sum
+}
+
+func testLoopErrorGuardWithReassignment() int {
+	value := new(int)
+	var err error
+	sum := 0
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		} else {
+			err = nil
+		}
+		if err != nil {
+			continue
+		}
+		sum += *value //want "dereferenced"
+	}
+	return sum
+}
+
+func testReplacementKeepsGuard(replace bool) {
+	value, err := retPtrAndErr2(1)
+	if replace {
+		value = new(int)
+	}
+	if err == nil {
+		_ = *value
+	}
+}
+
+func testLoopResultField() {
+	type box struct{ p *int }
+	saved := box{new(int)}
+	var value box
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value.p, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value.p, err = retPtrAndErr2(i)
+			value = saved
+		}
+		if err == nil {
+			_ = *value.p //want "dereferenced"
+		}
+	}
+}
+
+func testLoopResultAlias() {
+	saved := new(int)
+	value := new(int)
+	alias := &value
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value, err = retPtrAndErr2(i)
+			*alias = saved
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
+func testLoopErrorGuardWithRestoredValue() {
+	saved := new(int)
+	var value *int
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+			saved = value
+		} else {
+			value, err = retPtrAndErr2(i)
+			value = saved
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
+func testLoopErrorGuardWithParallelReset() {
+	value := new(int)
+	var err error
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		} else {
+			saved := value
+			value, err = saved, nil
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
+func testLoopErrorGuardWithTypeSwitch() {
+	value := new(int)
+	for i := 0; i < 3; i++ {
+		switch err := any(nil).(type) {
+		default:
+			if i == 0 {
+				value, err = retPtrAndErr2(i)
+			}
+			if err == nil {
+				_ = *value //want "dereferenced"
+			}
+		}
+	}
+}
+
+func testLoopSavedResultDeclaration() {
+	saved := new(int)
+	var err error
+	for i := 0; i < 3; i++ {
+		var value = saved
+		if i < 2 {
+			value, err = retPtrAndErr2(i)
+			if i == 0 {
+				saved = value
+			}
+		}
+		if err == nil {
+			_ = *value //want "dereferenced"
+		}
+	}
+}
+
+func testLoopFreshResultDeclaration() {
+	var err error
+	for i := 0; i < 3; i++ {
+		var value = new(int)
+		if i < 2 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err == nil {
+			_ = *value
+		}
+	}
+}
+
+func testLoopErrorGuardWithDeclaration() int {
+	value := new(int)
+	for i := 0; i < 3; i++ {
+		var err error
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err != nil {
+			continue
+		}
+		_ = *value //want "dereferenced"
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithRangeValue() int {
+	value := new(int)
+	var i int
+	var err error
+	errs := []error{nil, nil}
+	for i, (err) = range errs {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		}
+		if err != nil {
+			continue
+		}
+		_ = *value //want "dereferenced"
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithRangeKey() int {
+	value := new(int)
+	var err error
+	var i int
+	errs := map[error]bool{nil: true}
+	for i = 0; i < 3; i++ {
+		for err = range errs {
+			if i == 0 {
+				value, err = retPtrAndErr2(i)
+			}
+			if err != nil {
+				continue
+			}
+			_ = *value //want "dereferenced"
+		}
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithAlias() int {
+	value := new(int)
+	var err error
+	alias := &err
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		} else {
+			*alias = nil
+		}
+		if err == nil {
+			return *value //want "dereferenced"
+		}
+	}
+	return 0
+}
+
+func testLoopErrorGuardWithCapture() int {
+	value := new(int)
+	var err error
+	reset := func() { err = nil }
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			value, err = retPtrAndErr2(i)
+		} else {
+			reset()
+		}
+		if err == nil {
+			return *value //want "dereferenced"
+		}
+	}
+	return 0
+}
+
 // same as retPtrAndErr2 but with the return statements swapped. This is to check that the order of return statements
 // does not affect the error return analysis
 func retPtrAndErr3() (*int, error) {

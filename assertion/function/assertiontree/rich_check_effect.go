@@ -20,6 +20,7 @@ import (
 	"go/token"
 	"go/types"
 	"iter"
+	"slices"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/guard"
@@ -70,10 +71,12 @@ type RichCheckEffect interface {
 //
 // For proper invalidation, each stored return of a function is treated as a separate effect
 type FuncErrRet struct {
-	root  *RootAssertionNode // an associated root node
-	err   TrackableExpr      // the `error`-typed return of the function
-	ret   TrackableExpr      // the return value of the function
-	guard guard.Nonce        // the guard to be applied on a matching check
+	root     *RootAssertionNode // an associated root node
+	err      TrackableExpr      // the `error`-typed return of the function
+	errIdent *ast.Ident         // nil for fields and other non-identifier assignments
+	ret      TrackableExpr      // the return value of the function
+	retIdent *ast.Ident         // nil for fields and other non-identifier assignments
+	guard    guard.Nonce        // the guard to be applied on a matching check
 }
 
 func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
@@ -81,6 +84,32 @@ func (f *FuncErrRet) isTriggeredBy(expr ast.Expr) bool {
 }
 
 func (f *FuncErrRet) isInvalidatedBy(node ast.Node) bool {
+	// Restoring a saved result can pair a failed call with a newer error.
+	// A fresh producer such as new(T) cannot bring the old result back.
+	if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
+		for i, lhs := range assign.Lhs {
+			if exprMatchesTrackableExpr(f.root, lhs, f.err) {
+				return true
+			}
+			if exprMatchesTrackableExpr(f.root, lhs, f.ret) && parseExpr(f.root, assign.Rhs[i]) != nil {
+				return true
+			}
+		}
+		return false
+	}
+	// A declaration can reset the error or restore a saved result on each iteration.
+	if spec, ok := node.(*ast.ValueSpec); ok && f.errIdent != nil {
+		errObject := f.root.ObjectOf(f.errIdent)
+		for i, name := range spec.Names {
+			if errObject != nil && f.root.ObjectOf(name) == errObject {
+				return true
+			}
+			if len(spec.Names) == len(spec.Values) && exprMatchesTrackableExpr(f.root, name, f.ret) &&
+				parseExpr(f.root, spec.Values[i]) != nil {
+				return true
+			}
+		}
+	}
 	return nodeAssignsOneWithoutOther(f.root, node, f.err, f.ret)
 }
 
@@ -538,6 +567,7 @@ func NodeTriggersFuncErrRet(rootNode *RootAssertionNode, nonceGenerator *guard.N
 	}
 
 	errExpr := lhs[n-1]
+	errIdent, _ := ast.Unparen(errExpr).(*ast.Ident)
 	errExprParsed := parseExpr(rootNode, errExpr)
 
 	if errExprParsed == nil {
@@ -558,11 +588,14 @@ func NodeTriggersFuncErrRet(rootNode *RootAssertionNode, nonceGenerator *guard.N
 
 		// we've found a valid place that an error variable indicates the safety of
 		// nilability annotations on a return variable, so instantiate a new RichCheckEffect!
+		retIdent, _ := ast.Unparen(lhsExpr).(*ast.Ident)
 		effects, someEffect = append(effects, &FuncErrRet{
-			root:  rootNode,
-			err:   errExprParsed,
-			ret:   lhsExprParsed,
-			guard: nonceGenerator.Next(lhsExpr),
+			root:     rootNode,
+			err:      errExprParsed,
+			errIdent: errIdent,
+			ret:      lhsExprParsed,
+			retIdent: retIdent,
+			guard:    nonceGenerator.Next(lhsExpr),
 		}), true
 	}
 
@@ -689,6 +722,38 @@ func isUnaliasedLocalVar(rootNode *RootAssertionNode, ident *ast.Ident) bool {
 		return !aliased
 	})
 	return !aliased
+}
+
+// Both sides must be plain locals. A field can be replaced through its
+// containing struct, and an alias can change a variable without a direct assignment.
+func (f *FuncErrRet) canSeedLoopGuard() bool {
+	for _, id := range []*ast.Ident{f.errIdent, f.retIdent} {
+		if id == nil || !isUnaliasedLocalVar(f.root, id) || hasImplicitLoopWrite(f.root, id) {
+			return false
+		}
+	}
+	return true
+}
+
+// The CFG does not repeat range assignments along the back edge, and
+// type switches introduce a separate implicit variable in each clause.
+func hasImplicitLoopWrite(rootNode *RootAssertionNode, ident *ast.Ident) bool {
+	object := rootNode.ObjectOf(ident)
+	for node := range ast.Preorder(rootNode.FuncDecl().Body) {
+		switch n := node.(type) {
+		case *ast.CaseClause:
+			if object != nil && rootNode.Pass().TypesInfo.Implicits[n] == object {
+				return true
+			}
+		case *ast.RangeStmt:
+			for _, expr := range []ast.Expr{n.Key, n.Value} {
+				if id, ok := ast.Unparen(expr).(*ast.Ident); ok && rootNode.ObjectOf(id) == object {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // lenOffsetArg returns the argument `s` and the offset `k` if `expr` is `len(s)`, `len(s) + c` or
@@ -935,7 +1000,33 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 
 	effectReaches := weakPropagateRichChecks(graph, richCheckBlocks)
 
-	currBlocks := richCheckBlocks
+	// A cycle must include an edge to an equal or lower block index.
+	// Skip the alias checks on graphs with only forward edges.
+	mayLoop := slices.ContainsFunc(graph.Blocks, func(b *cfg.Block) bool {
+		for _, succ := range b.Succs {
+			if succ.Index <= b.Index {
+				return true
+			}
+		}
+		return false
+	})
+	currBlocks := make([][]RichCheckEffect, n)
+	for block, effects := range richCheckBlocks {
+		for _, effect := range effects {
+			// Start at all reachable blocks so an unchecked back edge does not
+			// discard the guard. Do this only when block invalidation sees every
+			// write to the error. Indirect and implicit writes can bypass it.
+			if f, ok := effect.(*FuncErrRet); ok && mayLoop && f.canSeedLoopGuard() {
+				for i, reaches := range effectReaches[effect] {
+					if reaches {
+						currBlocks[i] = append(currBlocks[i], effect)
+					}
+				}
+			} else {
+				currBlocks[block] = append(currBlocks[block], effect)
+			}
+		}
+	}
 	nextBlocks := make([][]RichCheckEffect, n)
 
 	preds := genPreds(graph)
@@ -1027,8 +1118,10 @@ func propagateRichChecks(graph *cfg.CFG, richCheckBlocks [][]RichCheckEffect) []
 				}
 			}
 
-			nextBlocks[i] = mergeSlices(false, currBlocks[i], stripNoops(predRichCheckEffects))
-			if len(nextBlocks[i]) > len(currBlocks[i]) {
+			nextBlocks[i] = mergeSlices(false, richCheckBlocks[i], stripNoops(predRichCheckEffects))
+			if len(nextBlocks[i]) != len(currBlocks[i]) || slices.ContainsFunc(nextBlocks[i], func(effect RichCheckEffect) bool {
+				return !slices.Contains(currBlocks[i], effect)
+			}) {
 				done = false
 			}
 		}
