@@ -103,6 +103,21 @@ func testAnnotatedResult() {
 }
 
 func testResultOverride() {
-	p := annotatedResult(nil) // nonnil(result 0)
-	print(*p)
+	a := annotatedResult(nil)
+	b := annotatedResult(nil) // nonnil(result 0)
+	print(*a)                 // want "result 0 of `annotatedResult.*` dereferenced"
+	print(*b)
+}
+
+func testResultOverrideFirst() {
+	a := annotatedResult(nil) // nonnil(result 0)
+	b := annotatedResult(nil)
+	print(*a)
+	print(*b) // want "result 0 of `annotatedResult.*` dereferenced"
+}
+
+func testMatchingResults() {
+	if annotatedResult(nil) != nil {
+		print(*annotatedResult(nil))
+	}
 }

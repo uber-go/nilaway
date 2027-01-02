@@ -167,15 +167,16 @@ type ArgLocAndVal struct {
 	Val      Val
 }
 
-// UseDeclaredResult reports whether an explicit shallow result annotation on the
-// declaration applies at this call. An inline result annotation takes precedence.
-func (m *ObservedMap) UseDeclaredResult(call CallSite, index int) bool {
-	decl := m.funcRetAnnMap[call.Fun]
-	if index < 0 || index >= len(decl) || !decl[index].IsNilableSet {
-		return false
+// ShallowResult returns the explicit shallow result annotation at this call and
+// whether it comes from the declaration. An inline annotation takes precedence.
+func (m *ObservedMap) ShallowResult(call CallSite, index int) (value Val, fromDecl bool) {
+	if inline := m.funcCallSiteRetAnnMap[call]; index >= 0 && index < len(inline) && inline[index].IsNilableSet {
+		return inline[index], false
 	}
-	inline := m.funcCallSiteRetAnnMap[call]
-	return index >= len(inline) || !inline[index].IsNilableSet
+	if decl := m.funcRetAnnMap[call.Fun]; index >= 0 && index < len(decl) && decl[index].IsNilableSet {
+		return decl[index], true
+	}
+	return EmptyVal, false
 }
 
 // Range calls the passed function `op` on each annotation site in this map that has

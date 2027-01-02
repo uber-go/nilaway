@@ -1510,6 +1510,14 @@ func (r *RootAssertionNode) shallowEqNodes(left, right AssertionNode) bool {
 				return false
 			}
 		}
+		// An inline override on one call must not change the result of another.
+		// Keep matching equivalent calls so a nil check can guard a repeated call.
+		if left.call != nil && right.call != nil && left.call.Lparen != right.call.Lparen &&
+			r.functionContext.funcContracts.HasOnlyNonNilToNonNil(left.decl) {
+			leftResult, _ := left.resultAnnotation(r)
+			rightResult, _ := right.resultAnnotation(r)
+			return leftResult.IsNilableSet == rightResult.IsNilableSet && leftResult.IsNilable == rightResult.IsNilable
+		}
 	case *indexAssertionNode:
 		right, ok := right.(*indexAssertionNode)
 		if !ok {
