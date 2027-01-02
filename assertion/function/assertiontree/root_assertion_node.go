@@ -980,12 +980,12 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 		}
 
 		callee := getFuncIdent(expr, &r.functionContext)
-		if callee != nil && !r.isFunc(callee) {
-			// A call through a function value that is statically known to hold a declared function
-			// (e.g. `var ProcessFunc = process` followed by `ProcessFunc(x)`) is analyzed as a call
-			// to that function, so its arguments are consumed against its parameter annotations.
-			if variable, ok := r.ObjectOf(callee).(*types.Var); ok {
-				if target, ok := r.funcValueTargets()[variable]; ok {
+		if callee != nil {
+			// Only local and package variables can have an initializer in a var declaration
+			// or short variable declaration. Skip the package scan for parameters and fields.
+			if v, ok := r.ObjectOf(callee).(*types.Var); ok &&
+				(v.Kind() == types.LocalVar || v.Kind() == types.PackageVar) {
+				if target, ok := r.funcValueTargets()[v]; ok {
 					callee = target
 				}
 			}
