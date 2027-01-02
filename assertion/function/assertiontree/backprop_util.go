@@ -430,7 +430,7 @@ func addAlwaysSafeBlockingTrigger(rootNode *RootAssertionNode, expr ast.Expr, re
 	})
 }
 
-// namedResultMutations indexes named results closure code can overwrite:
+// namedResultMutations indexes named results that closures or address holders can overwrite:
 // afterReturn may run after return values are set (incl. address-taken);
 // synchronous completes before execution continues, so it only affects
 // returns of the pre-closure value.
@@ -514,6 +514,11 @@ func (v namedResultMutatedVisitor) Visit(node ast.Node) ast.Visitor {
 	case *ast.UnaryExpr:
 		if node.Op == token.AND {
 			// Address holders can overwrite after return values are set.
+			v.markAfterReturn(node.X)
+		}
+	case *ast.SelectorExpr:
+		// A pointer-receiver method value can capture &result even without an explicit &.
+		if takesAddressImplicitly(node, v.rootNode.Pass().TypesInfo) {
 			v.markAfterReturn(node.X)
 		}
 	}

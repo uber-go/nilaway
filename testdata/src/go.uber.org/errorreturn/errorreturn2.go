@@ -406,6 +406,33 @@ func testClosureReturns() {
 	}
 }
 
+type numbers []int
+
+func (n *numbers) clear() { *n = nil }
+func (n numbers) logLen() { print(len(n)) }
+
+// The deferred call takes &out implicitly and clears the result after the return assignment (#636).
+func retDeferredMethod() (out numbers, err error) {
+	defer out.clear()
+	return numbers{1}, errors.New("failed")
+}
+
+func retDeferredMethodValue() (out, kept numbers, err error) {
+	clearOut := out.clear
+	defer clearOut()
+	defer kept.logLen() // A value receiver captures a copy.
+	return numbers{1}, numbers{2}, errors.New("failed")
+}
+
+func testDeferredMethodReturns() {
+	x, _ := retDeferredMethod()
+	_ = x[0] //want "result 0 of `retDeferredMethod.*` lacking guarding"
+
+	y, z, _ := retDeferredMethodValue()
+	_ = y[0] //want "result 0 of `retDeferredMethodValue.*` lacking guarding"
+	_ = z[0]
+}
+
 func testClosureAssignments() {
 	var zero *S
 	x := &S{}
