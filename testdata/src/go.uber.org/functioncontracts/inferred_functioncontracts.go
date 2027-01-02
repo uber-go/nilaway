@@ -62,6 +62,17 @@ func testReturnNilParam() {
 	}
 }
 
+func inferredErrorResult(p *int) error {
+	if p == nil {
+		return nil
+	}
+	return &contractError{}
+}
+
+func testInferredErrorResult() {
+	inferredErrorResult(nil).Error() // want "result 0 of `inferredErrorResult.*` called"
+}
+
 // Test the contracted function contains a full trigger param 0 -> nonnil.
 func inferredFooParam(x *int) *int {
 	if x != nil {

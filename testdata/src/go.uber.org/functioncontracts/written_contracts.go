@@ -71,3 +71,23 @@ func otherParamContract(x *int) *int {
 func testOtherParamContract() {
 	print(*otherParamContract(nil)) // want "result 0 of `otherParamContract.*` dereferenced"
 }
+
+type contractError struct{}
+
+func (*contractError) Error() string { return "failed" }
+
+// contract(nonnil -> nonnil)
+func writtenErrorResult(p *int) error {
+	if p == nil {
+		return nil
+	}
+	return &contractError{}
+}
+
+func testWrittenErrorResult() {
+	writtenErrorResult(nil).Error() // want "result 0 of `writtenErrorResult.*` called"
+	writtenErrorResult(new(int)).Error()
+	if err := writtenErrorResult(nil); err != nil {
+		err.Error()
+	}
+}

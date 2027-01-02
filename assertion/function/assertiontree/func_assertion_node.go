@@ -21,6 +21,7 @@ import (
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/util/typeshelper"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 )
 
 type funcAssertionNode struct {
@@ -56,11 +57,7 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 		return &annotation.ProduceTriggerNever{}
 	}
 
-	// Calls with stable arguments such as f(nil) are tracked here. Use the same return site
-	// as the contract triggers duplicated for this call. Imported functions have no local
-	// triggers to duplicate, so they keep their shared return site.
-	if root := f.Root(); root != nil && f.call != nil &&
-		f.decl.Pkg() == root.Pass().Pkg && root.hasCallSiteContract(f.decl, f.call) {
+	if root := f.Root(); root != nil && f.hasCallSiteReturn(root) {
 		return &annotation.FuncReturn{
 			TriggerIfNilable: &annotation.TriggerIfNilable{
 				Ann: annotation.NewCallSiteRetKey(f.decl, 0, root.CallSiteLocationOf(f.call))}}
@@ -74,6 +71,21 @@ func (f *funcAssertionNode) DefaultTrigger() annotation.ProducingAnnotationTrigg
 	return &annotation.FuncReturn{
 		TriggerIfNilable: &annotation.TriggerIfNilable{
 			Ann: annotation.RetKeyFromRetNum(f.decl, 0)}}
+}
+
+// hasCallSiteReturn reports whether a tracked call such as f(nil) can use a return
+// trigger duplicated by duplicateFullTriggersFromContractedFunctionsToCallers.
+func (f *funcAssertionNode) hasCallSiteReturn(root *RootAssertionNode) bool {
+	if f.call == nil || f.decl.Pkg() != root.Pass().Pkg || !root.hasCallSiteContract(f.decl, f.call) {
+		return false
+	}
+	// A single error result uses UseAsErrorResult, which is not duplicated as a UseAsReturn.
+	if typeshelper.FuncIsErrReturning(f.decl.Signature()) {
+		return false
+	}
+	// A bodyless declaration can have a handwritten contract but no return triggers.
+	fn := root.Pass().ResultOf[buildssa.Analyzer].(*buildssa.SSA).Pkg.Prog.FuncValue(f.decl)
+	return fn != nil && len(fn.Blocks) > 0
 }
 
 // BuildExpr for a function node adds that function to `expr` as a method call
