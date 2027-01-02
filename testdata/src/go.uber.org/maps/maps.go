@@ -2061,3 +2061,39 @@ func testClearInterfaceMapDistinctIntTypes() {
 		print(*ms[keys[int32(0)]][0]) //want "nilable value dereferenced"
 	}
 }
+
+// testClearSliceIndexDistinctIntTypes checks that slice index positions are compared by value:
+// `keys[int32(0)]` and `keys[int64(0)]` denote the same element, so the write to `keys[1]`
+// through `int64(0)` exempts the read through `int32(0)`.
+func testClearSliceIndexDistinctIntTypes() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	keys := []int{0, 0}
+	if ms[keys[int32(0)]]["x"] != nil {
+		clear(ms[keys[int32(0)]])
+		keys[int64(0)] = 1
+		print(*ms[keys[int32(0)]]["x"]) // safe: keys[0] is now 1
+	}
+}
+
+// testClearArrayIndexDistinctIntTypes is the array form of the same case.
+func testClearArrayIndexDistinctIntTypes() {
+	ms := [2]map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	keys := [2]int{}
+	if ms[keys[int32(0)]]["x"] != nil {
+		clear(ms[keys[int32(0)]])
+		keys[int64(0)] = 1
+		print(*ms[keys[int32(0)]]["x"]) // safe: keys[0] is now 1
+	}
+}
+
+// testClearInterfaceMapIntTypeControl is the map-keyed control: for a map keyed by `any`,
+// `int32(0)` and `int64(0)` are distinct entries, so the write does not exempt the read.
+func testClearInterfaceMapIntTypeControl() {
+	ms := []map[string]*int{{"x": new(int)}, {"x": new(int)}}
+	keys := map[any]int{int32(0): 0}
+	if ms[keys[int32(0)]]["x"] != nil {
+		clear(ms[keys[int32(0)]])
+		keys[int64(0)] = 1
+		print(*ms[keys[int32(0)]]["x"]) //want "nilable value dereferenced"
+	}
+}

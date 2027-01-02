@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -409,9 +410,11 @@ func leadingIndexMayChange(rootNode *RootAssertionNode, index ast.Expr, targets 
 
 // sharesElementBase reports whether two locations (selector chains over index expressions)
 // may alias as element reads/writes (e.g. `keys[j]` or `keys[j].k` vs `keys[0]` or `keys[0].k`),
-// rejecting statically distinct constant indices such as `keys[1]` vs `keys[0]` and
-// interface-typed keys whose effective constant types differ (`"other"` vs `0`, `int32(0)` vs
-// `int64(0)`).
+// rejecting statically distinct constant indices such as `keys[1]` vs `keys[0]`. For a map
+// operand, keys with differing effective constant types (`"other"` vs `0`, `int32(0)` vs
+// `int64(0)`) are also distinct; for a slice, array, or pointer-to-array operand, constant
+// index positions are compared by value only, so `keys[int32(0)]` and `keys[int64(0)]` denote
+// the same element.
 func sharesElementBase(rootNode *RootAssertionNode, left, right ast.Expr) bool {
 	left = ast.Unparen(left)
 	right = ast.Unparen(right)
@@ -433,6 +436,11 @@ func sharesElementBase(rootNode *RootAssertionNode, left, right ast.Expr) bool {
 		lcv, lok := rootNode.constExprValue(l.Index)
 		rcv, rok := rootNode.constExprValue(r.Index)
 		if lok && rok {
+			if isPositionalIndexOperand(rootNode.Pass().TypesInfo.TypeOf(l.X)) {
+				// Slice, array, and pointer-to-array positions are integers: compare the
+				// constant values only, so `keys[int32(0)]` and `keys[int64(0)]` alias.
+				return equalConstValuesByValue(lcv, rcv)
+			}
 			// Compare effective type and value so interface-keyed maps do not treat
 			// `"other"` and `0` or `int32(0)` and `int64(0)` as the same element.
 			return equalConstValues(lcv, rcv)
@@ -440,6 +448,34 @@ func sharesElementBase(rootNode *RootAssertionNode, left, right ast.Expr) bool {
 		return true
 	}
 	return false
+}
+
+// isPositionalIndexOperand reports whether t is a slice, array, or pointer to an array, whose
+// index expressions are integer positions rather than interface-typed map keys. Unresolved
+// types fall back to false (type-strict comparison).
+func isPositionalIndexOperand(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	return typeshelper.IsDeeplyType[*types.Slice](t) || typeshelper.IsDeeplyArrayOrArrayPtr(t)
+}
+
+// equalConstValuesByValue reports whether two constant values are numerically or literally equal
+// while ignoring their Go types, without risking a kind-mismatch panic in constant.Compare.
+func equalConstValuesByValue(left, right constValue) bool {
+	lk, rk := left.value.Kind(), right.value.Kind()
+	if lk == constant.Unknown || rk == constant.Unknown {
+		return false
+	}
+	if lk != rk {
+		isNum := func(k constant.Kind) bool {
+			return k == constant.Int || k == constant.Float || k == constant.Complex
+		}
+		if !isNum(lk) || !isNum(rk) {
+			return false
+		}
+	}
+	return constant.Compare(left.value, token.EQL, right.value)
 }
 
 // addReassignedMapKeyVars adds vars to the ReassignedMapKeyVars of every consumer in the subtree
