@@ -566,6 +566,559 @@ func testAlwaysSafe(i int) {
 	}
 }
 
+// An immediately invoked closure can change the value returned alongside an error (#637).
+func retAfterClosure() (*S, error) {
+	x := &S{}
+	func() { x = nil }()
+	return x, errors.New("failed")
+}
+
+func retAfterStoredClosure() (*S, error) {
+	x := &S{}
+	clearX := func() { x = nil }
+	clearX()
+	return x, errors.New("failed")
+}
+
+func retAfterClosureReassign() (*S, error) {
+	var x *S
+	func() {
+		x = nil
+		x = &S{}
+	}()
+	defer func() { x = nil }() // The return expression is evaluated before the defer.
+	return x, errors.New("failed")
+}
+
+// With a named result a defer can replace even an explicitly returned value.
+func retDeferredNil() (out *S, err error) {
+	var x *S
+	func() { x = &S{} }()
+	defer func() { out = nil }()
+	return x, errors.New("failed")
+}
+
+func retDeferredNonNil() (out *S, err error) {
+	out = &S{}
+	func() { out = nil }()
+	defer func() { out = &S{} }()
+	return out, nil
+}
+
+func testClosureReturns() {
+	x, _ := retAfterClosure()
+	_ = x.f //want "result 0 of `retAfterClosure.*` lacking guarding"
+
+	z, _ := retAfterStoredClosure()
+	_ = z.f //want "result 0 of `retAfterStoredClosure.*` lacking guarding"
+
+	y, _ := retAfterClosureReassign()
+	_ = y.f
+
+	a, _ := retDeferredNil()
+	_ = a.f //want "result 0 of `retDeferredNil.*` lacking guarding"
+
+	// A deferred write prevents inferring that the result is always safe.
+	// On success, the caller sees the value restored by the defer.
+	if b, err := retDeferredNonNil(); err == nil {
+		_ = b.f
+	}
+}
+
+type numbers []int
+
+func (n *numbers) clear() { *n = nil }
+func (n numbers) logLen() { print(len(n)) }
+
+// The deferred call takes &out implicitly and clears the result after the return assignment (#636).
+func retDeferredMethod() (out numbers, err error) {
+	defer out.clear()
+	return numbers{1}, errors.New("failed")
+}
+
+func retDeferredMethodValue() (out, kept numbers, err error) {
+	clearOut := out.clear
+	defer clearOut()
+	defer kept.logLen() // A value receiver captures a copy.
+	return numbers{1}, numbers{2}, errors.New("failed")
+}
+
+func testDeferredMethodReturns() {
+	x, _ := retDeferredMethod()
+	_ = x[0] //want "result 0 of `retDeferredMethod.*` lacking guarding"
+
+	y, z, _ := retDeferredMethodValue()
+	_ = y[0] //want "result 0 of `retDeferredMethodValue.*` lacking guarding"
+	_ = z[0]
+}
+
+func testClosureAssignments() {
+	var zero *S
+	x := &S{}
+	set := func() { x = zero }
+	_ = x.f // Defining the closure doesn't run it.
+	{
+		x := &S{}
+		set()
+		_ = x.f // The call writes the outer x.
+	}
+	_ = x.f //want "unassigned variable `zero`"
+
+	set = func() { x = &S{} }
+	set()
+	_ = x.f
+}
+
+func testRepeatedClosureWrites() {
+	var x, y, zero *S
+	src := &S{}
+	reset := func() {
+		x = src
+		y = zero
+	}
+	reset()
+	_ = x.f
+	_ = y.f //want "unassigned variable `zero`"
+
+	// The same assignments must use the captures' values at the second call.
+	src, zero = nil, &S{}
+	reset()
+	_ = x.f //want "accessed field"
+	_ = y.f
+}
+
+func testOverwrittenClosureWrite() {
+	var s *S
+	var x *int
+	read := func() { x = s.f } //want "unassigned variable `s`"
+	read()
+	x = new(int) // Overwriting x doesn't prevent the dereference in read.
+	_ = *x
+}
+
+func testNestedClosureWrite() {
+	var p *int
+	var n int
+	f := func() {
+		p = new(int)
+		n = func() int {
+			p = nil
+			return 0
+		}()
+	}
+	f()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testStoredClosureWriteOnRHS() {
+	var p *int
+	var n int
+	clearP := func() int {
+		p = nil
+		return 0
+	}
+	func() {
+		p = new(int)
+		n = clearP()
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func clearThroughPointer(ptr **int) int {
+	*ptr = nil
+	return 0
+}
+
+func testNestedClosureWriteThroughArgument() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = clearThroughPointer(&p)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithCapturedAlias() {
+	var p *int
+	var n int
+	ptr := &p
+	func() {
+		p = new(int)
+		n = clearThroughPointer(ptr)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+type resetHolder struct{ reset func() }
+
+func invokeReset(h resetHolder) int {
+	h.reset()
+	return 0
+}
+
+func testClosureHelperWithCapturedCallback() {
+	var p *int
+	var n int
+	h := resetHolder{reset: func() { p = nil }}
+	func() {
+		p = new(int)
+		n = invokeReset(h)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithInlineCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeReset(resetHolder{reset: func() { p = nil }})
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func invokeCallback(cb func()) int {
+	cb()
+	return 0
+}
+
+func testClosureHelperWithReturnedCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeCallback(func() func() {
+			return func() { p = nil }
+		}())
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithReturnedAddress() {
+	var p *int
+	var n int
+	ptr := func() **int { return &p }()
+	func() {
+		p = new(int)
+		n = clearThroughPointer(ptr)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureHelperWithReturnedFieldWrite() {
+	var p *S
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = invokeCallback(func() func() {
+			return func() { p.f = nil }
+		}())
+	}()
+	_ = *p.f //want "accessed field"
+	_ = n
+}
+
+func testNestedClosureFieldWrite() {
+	var p *S
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = func() int {
+			return func() int {
+				p.f = nil
+				return 0
+			}()
+		}()
+	}()
+	_ = *p.f //want "accessed field"
+	_ = n
+}
+
+func testClosureWithMutatingBuiltins() {
+	var s, t []*int
+	var n int
+	func() {
+		s = []*int{new(int)}
+		n = func() int { clear(s); return 0 }()
+	}()
+	_ = *s[0] //want "sliced into"
+
+	func() {
+		t = []*int{new(int)}
+		n = copy(t, []*int{nil})
+	}()
+	_ = *t[0] //want "sliced into"
+	_ = n
+}
+
+func (s *S) resetField() int {
+	s.f = nil
+	return 0
+}
+
+func resetField(s *S) int { return s.resetField() }
+func readField(s *S) *int { return s.f }
+
+func testClosureWithHelperCalls() {
+	var p, q *S
+	var f *int
+	var n int
+	func() {
+		p = &S{f: new(int)}
+		n = resetField(p)
+	}()
+	_ = *p.f //want "accessed field"
+
+	func() {
+		q = &S{f: new(int)}
+		f = readField(q)
+	}()
+	_ = *q.f
+	_ = *f
+
+	// The field can also be read back through a second helper.
+	var result *int
+	s := &S{f: new(int)}
+	func() {
+		n = resetField(s)
+		result = readField(s)
+	}()
+	_ = *result //want "dereferenced"
+	_ = n
+}
+
+func testClosureWithSliceReads() {
+	var s []*int
+	var n int
+	func() {
+		s = append(s, new(int))
+		n = func() int { return len(s) }()
+	}()
+	_ = *s[0]
+	_ = n
+}
+
+// A different slice header can still refer to the same backing array.
+func testClosureWithAliasedAppend() {
+	var s, t []*int
+	func() {
+		s = []*int{new(int)}
+		t = s[:0]
+		t = append(t, nil)
+	}()
+	_ = *s[0] //want "sliced into"
+}
+
+type callbackHolder[F ~func()] struct{ cb F }
+
+func invokeHeld[F ~func()](h callbackHolder[F]) int { return invokeFunc(h.cb) }
+
+func invokeFunc[F ~func()](cb F) int {
+	cb()
+	return 0
+}
+
+func testClosureWithGenericCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeHeld(callbackHolder[func()]{func() { p = nil }})
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testClosureWithEscapingCallback() {
+	var p *int
+	var cb func()
+	func() {
+		p = new(int)
+		cb = func() { p = nil }
+	}()
+	cb()
+	_ = *p //want "dereferenced"
+}
+
+func testClosureWithCopiedCallback() {
+	var p *int
+	var cb func()
+	reset := func() { p = nil }
+	func() {
+		p = new(int)
+		cb = reset
+	}()
+	cb()
+	_ = *p //want "dereferenced"
+}
+
+func testClosureWithReadOnlyCallbackValue() {
+	var p *int
+	var cb func()
+	func() {
+		p = new(int)
+		cb = func() { _ = *p }
+	}()
+	cb()
+	_ = *p
+}
+
+func testNestedClosureLocalArray() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = func() int {
+			values := [2]int{*p, 0}
+			return values[0]
+		}()
+	}()
+	_ = *p
+	_ = n
+}
+
+func testClosureHelperWithReadOnlyCallback() {
+	var p *int
+	var n int
+	func() {
+		p = new(int)
+		n = invokeCallback(func() func() {
+			read := func() func() { return func() { _ = *p } }
+			_ = read()
+			return read()
+		}())
+	}()
+	_ = *p
+	_ = n
+}
+
+func readPointer(p *int) int { return *p }
+
+func testClosureHelperWithDirectSibling() {
+	var p *int
+	var n int
+	clearP := func() { p = nil }
+	func() {
+		p = new(int)
+		n = readPointer(p)
+	}()
+	_ = *p // clearP is not passed to readPointer.
+	clearP()
+	_ = n
+}
+
+func testNestedClosureWriteThroughAlias() {
+	var p *int
+	var n int
+	ptr := &p
+	func() {
+		p = new(int)
+		n = func() int {
+			*ptr = nil
+			return 0
+		}()
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testNestedClosureWriteThroughCallback() {
+	var p *int
+	var n int
+	clearP := func() { p = nil }
+	func() {
+		p = new(int)
+		n = func(cb any) int {
+			cb.(func())()
+			return 0
+		}(clearP)
+	}()
+	_ = *p //want "dereferenced"
+	_ = n
+}
+
+func testReadOnlyClosureOnRHS(msg string) {
+	var p *int
+	var err error
+	func() {
+		p = new(int)
+		err = func() error {
+			if *p == len(msg) {
+				return NewError(msg)
+			}
+			return nil
+		}()
+	}()
+	_ = *p
+	_ = err
+}
+
+func testClosureAfterReceive(done <-chan struct{}) {
+	var p *int
+	set := func() { p = new(int) }
+	<-done
+	set()
+	_ = *p
+}
+
+func testClosureWithIndirectWrite() {
+	var p *int
+	ptr := &p
+	func() {
+		p = new(int)
+		*ptr = nil
+	}()
+	_ = *p //want "dereferenced"
+}
+
+func testUnresolvedClosure(cond bool) {
+	var x *S
+	set := func() { x = &S{} }
+	if cond {
+		set = func() { x = nil }
+	}
+	set()
+	_ = x.f //want "accessed field"
+}
+
+func testAsyncClosure() {
+	var x *S
+	go func() { x = &S{} }()
+	_ = x.f //want "unassigned variable `x`"
+}
+
+func testClosureInvalidatesGuard(i int) {
+	x, err := retSometimesNilPtrErr(i)
+	clearErr := func() { err = nil }
+	clearErr()
+	if err == nil {
+		_ = *x //want "dereferenced"
+	}
+}
+
+func testRepeatedClosureGuards(i int) {
+	x := new(int)
+	var err error
+	load := func() { x, err = retSometimesNilPtrErr(i) }
+	load()
+	if err == nil {
+		_ = *x
+	}
+	load()
+	if err == nil {
+		_ = *x
+	}
+}
+
 // Test always safe through multiple hops. Currently, we support only immediate function call for "always safe" tracking.
 // Hence, the below cases are expected to report errors.
 // TODO: add support for multiple hops to address the false positives

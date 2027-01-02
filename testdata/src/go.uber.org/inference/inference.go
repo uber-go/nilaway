@@ -149,8 +149,14 @@ func f3() {
 // Declaration order must not drop either dereference of the same parameter.
 // Grouping is disabled for this package, so each consumer location is its own diagnostic.
 
+// The nil argument must also reach the dereference in a second function.
+func derefForwarded(q *int) {
+	_ = *q //want "(?s)calleeDerefTwiceBeforeCaller.*derefForwarded.*dereferenced"
+}
+
 // calleeDerefTwiceBeforeCaller is declared before the caller that passes nil.
 func calleeDerefTwiceBeforeCaller(p *int) {
+	derefForwarded(p)
 	_ = *p //want "(?s)calleeDerefTwiceBeforeCaller.*dereferenced"
 	_ = *p //want "(?s)calleeDerefTwiceBeforeCaller.*dereferenced"
 }
@@ -190,4 +196,23 @@ func calleeDerefGuarded(p *int) {
 
 func callerDerefGuarded() {
 	calleeDerefGuarded(nil)
+}
+
+// Both wrappers must report the first source of nil, whether the wrapper
+// was analyzed before or after the two return paths were discovered.
+func beforeSource() *int { return eitherNil() }
+
+func eitherNil() *int {
+	if dummyBool {
+		return nil
+	}
+	var other *int
+	return other
+}
+
+func afterSource() *int { return eitherNil() }
+
+func testNilSource() {
+	_ = *beforeSource() //want "literal `nil` returned from `eitherNil"
+	_ = *afterSource()  //want "literal `nil` returned from `eitherNil"
 }

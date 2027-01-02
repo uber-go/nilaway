@@ -17,6 +17,7 @@ package assertiontree
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -1745,11 +1746,57 @@ func (r *RootAssertionNode) isStable(expr ast.Expr) bool {
 	}
 }
 
+// constExprValue returns the compile-time constant value and effective type of expr, or of an
+// unchanged local variable initialized with a compile-time constant.
+func (r *RootAssertionNode) constExprValue(expr ast.Expr) (constValue, bool) {
+	info := r.Pass().TypesInfo
+	if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() != constant.Unknown && tv.Type != nil {
+		return constValue{value: tv.Value, typ: types.Default(tv.Type)}, true
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		if variable, ok := r.ObjectOf(ident).(*types.Var); ok {
+			cv, ok := r.functionContext.localVars().unchangedConsts[variable]
+			return cv, ok
+		}
+	}
+	return constValue{}, false
+}
+
+// equalConstValues reports whether two constant values have identical effective types and equal
+// values without risking a kind-mismatch panic in constant.Compare.
+func equalConstValues(left, right constValue) bool {
+	if !types.Identical(left.typ, right.typ) {
+		return false
+	}
+	lk, rk := left.value.Kind(), right.value.Kind()
+	if lk == constant.Unknown || rk == constant.Unknown {
+		return false
+	}
+	if lk != rk {
+		isNum := func(k constant.Kind) bool {
+			return k == constant.Int || k == constant.Float || k == constant.Complex
+		}
+		if !isNum(lk) || !isNum(rk) {
+			return false
+		}
+	}
+	return constant.Compare(left.value, token.EQL, right.value)
+}
+
 // Between two stable expressions, check if we expect them to produce the same value
 // precondition: isStable(left) && isStable(right), then checks if left and right are equal
 func (r *RootAssertionNode) eqStable(left, right ast.Expr) bool {
 	left = ast.Unparen(left)
 	right = ast.Unparen(right)
+
+	// Match compile-time constants and unchanged local variables initialized with compile-time
+	// constants by effective type and value (e.g., `key := "a"` vs `"a"`), while keeping
+	// shadowed constants with different values distinct.
+	if lcv, lok := r.constExprValue(left); lok {
+		if rcv, rok := r.constExprValue(right); rok {
+			return equalConstValues(lcv, rcv)
+		}
+	}
 
 	switch left := left.(type) {
 	case *ast.BasicLit:

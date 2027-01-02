@@ -16,6 +16,7 @@ package assertiontree
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -267,6 +268,12 @@ func (r *RootAssertionNode) isUnchangedBound(bound ast.Expr) bool {
 	return unchanged
 }
 
+// constValue holds a compile-time constant value and the concrete type it carries.
+type constValue struct {
+	value constant.Value
+	typ   types.Type
+}
+
 // localVars classifies the variables declared in a function by where they are written.
 type localVars struct {
 	// tracked holds the variables whose writes are all visible to backpropagation: their address
@@ -275,6 +282,9 @@ type localVars struct {
 	// unchanged holds the tracked variables that are written only at their declaration, and whose
 	// declaration does not run again in a loop.
 	unchanged map[*types.Var]struct{}
+	// unchangedConsts maps each variable in unchanged whose single initializer is a compile-time
+	// constant to that constant's value and type.
+	unchangedConsts map[*types.Var]constValue
 }
 
 // localVars returns the classification of the variables declared in this function. It is computed
@@ -341,8 +351,64 @@ func (fc *FunctionContext) localVars() *localVars {
 		return true
 	})
 
+	// Record compile-time constant initializers only for variables that remain unchanged.
+	unchangedConsts := make(map[*types.Var]constValue)
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE && len(node.Lhs) == len(node.Rhs) {
+				for i, lhs := range node.Lhs {
+					recordConstInit(unchangedConsts, unchanged, info, lhs, node.Rhs[i])
+				}
+			}
+		case *ast.ValueSpec:
+			if len(node.Names) == len(node.Values) {
+				for i, name := range node.Names {
+					recordConstInit(unchangedConsts, unchanged, info, name, node.Values[i])
+				}
+			}
+		}
+		return true
+	})
+
 	fc.localVarsCache.unchanged = unchanged
+	fc.localVarsCache.unchangedConsts = unchangedConsts
 	return fc.localVarsCache
+}
+
+// recordConstInit stores the compile-time constant value and effective type of rhs for lhs if lhs
+// declares a variable that remains in unchanged.
+func recordConstInit(
+	out map[*types.Var]constValue,
+	unchanged map[*types.Var]struct{},
+	info *types.Info,
+	lhs, rhs ast.Expr,
+) {
+	ident, ok := ast.Unparen(lhs).(*ast.Ident)
+	if !ok {
+		return
+	}
+	// Use info.Defs so short redeclarations never attach a value to an existing variable.
+	variable, ok := info.Defs[ident].(*types.Var)
+	if !ok {
+		return
+	}
+	if _, ok := unchanged[variable]; !ok {
+		return
+	}
+	tv, ok := info.Types[rhs]
+	if !ok || tv.Value == nil || tv.Value.Kind() == constant.Unknown || tv.Type == nil {
+		return
+	}
+	// Use the variable's concrete type when non-interface (e.g., `var k myKey = "a"` keeps myKey),
+	// and the defaulted RHS type for interface variables (e.g., `var k any = "a"` holds string).
+	typ := variable.Type()
+	if typ == nil || types.IsInterface(typ) {
+		typ = types.Default(tv.Type)
+	}
+	out[variable] = constValue{value: tv.Value, typ: typ}
 }
 
 // deleteLoopLocalVars removes from vars every variable declared inside the body of a for or range
