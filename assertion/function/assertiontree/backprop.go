@@ -369,27 +369,74 @@ func isValuePreservingAssign(rootNode *RootAssertionNode, stmt *ast.AssignStmt, 
 }
 
 // canSkipSelfAssignLane reports whether skipping lane i of stmt is safe from aliasing writes in
-// other lanes of the same parallel assignment (e.g., `keys[0], alias[0] = keys[0], "y"` or
-// `k, *p = k, "y"` where `p := &k`). Tracked local variables cannot be aliased, while any other
-// target is kept conservative whenever another lane writes a blank-excluding non-tracked location.
+// other lanes of the same parallel assignment (e.g., `keys[0], alias[0] = keys[0], "y"`,
+// `k, *p = k, "y"` where `p := &k`, `_, keys[0] = mutate(), keys[0]`, or
+// `s[0], a = s[0], [1]string{"y"}` where `s := a[:]`). Tracked local variables cannot be aliased,
+// while any other target is kept conservative unless every other RHS is free of calls/receives
+// and every other LHS is blank or a tracked local that contains no array storage.
 func canSkipSelfAssignLane(
 	rootNode *RootAssertionNode, stmt *ast.AssignStmt, i int, lhs ast.Expr,
 ) bool {
 	if len(stmt.Lhs) == 1 || rootNode.isTrackedOperand(lhs) {
 		return true
 	}
+	info := rootNode.Pass().TypesInfo
 	for j, other := range stmt.Lhs {
 		if j == i {
 			continue
 		}
+		if hasCallOrReceive(stmt.Rhs[j]) {
+			return false
+		}
 		if ident, ok := ast.Unparen(other).(*ast.Ident); ok && ident.Name == "_" {
 			continue
 		}
-		if !rootNode.isTrackedOperand(other) {
+		if !rootNode.isTrackedOperand(other) || containsArrayType(info.TypeOf(other)) {
 			return false
 		}
 	}
 	return true
+}
+
+// hasCallOrReceive reports whether expr contains a function call or channel receive.
+func hasCallOrReceive(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			found = true
+			return false
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// containsArrayType reports whether t is an array or a struct containing an array (directly or
+// inside nested structs), returning true if t is nil to fail closed.
+func containsArrayType(t types.Type) bool {
+	if t == nil {
+		return true
+	}
+	switch t := t.Underlying().(type) {
+	case *types.Array:
+		return true
+	case *types.Struct:
+		for field := range t.Fields() {
+			if containsArrayType(field.Type()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isSideEffectFreeForSelfAssign reports whether expr contains only expressions that can be

@@ -2089,6 +2089,45 @@ func testDeleteClosureDecrementedKeySameConst() {
 	}
 }
 
+func testDeleteMultiAssignCallOtherLane() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x"}
+	mutate := func() int {
+		keys[0] = "y"
+		return 0
+	}
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		_, keys[0] = mutate(), keys[0]
+		print(*m[keys[0]]) // safe: mutate writes keys[0] before the self-assignment stores it
+	}
+}
+
+func testDeleteMultiAssignSlicedArray() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	a := [1]string{"x"}
+	s := a[:]
+	if _, ok := m[s[0]]; ok {
+		delete(m, s[0])
+		s[0], a = s[0], [1]string{"y"}
+		print(*m[s[0]]) // safe: reassigning a overwrites s's backing array
+	}
+}
+
+func testDeleteMultiAssignStructWithArray() {
+	type arrayBox struct {
+		a [1]string
+	}
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	b := arrayBox{a: [1]string{"x"}}
+	s := b.a[:]
+	if _, ok := m[s[0]]; ok {
+		delete(m, s[0])
+		s[0], b = s[0], arrayBox{a: [1]string{"y"}}
+		print(*m[s[0]]) // safe: reassigning b overwrites s's backing array
+	}
+}
+
 func testDeleteUninitializedVarAssignedConst() {
 	m := map[string]*int{"": new(int), "x": new(int)}
 	var k string
