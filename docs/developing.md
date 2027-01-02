@@ -40,8 +40,9 @@ directly under `testdata/src`.
 
 ### Benchmarks
 
-The CodSpeed workflow benchmarks pinned Uber Fx on pull requests, with
-Fx, Dig, Zap, and Multierr in NilAway's analysis scope.
+The CodSpeed workflow benchmarks pinned Uber Fx on pushes to `main`, pull
+requests, and manual dispatches, with Fx, Dig, Zap, and Multierr in NilAway's
+analysis scope.
 It prepares the module and its dependencies before timing, then measures
 NilAway's in-process analysis of the Linux/amd64 package graph with cgo disabled.
 This measures neither package loading nor modular-driver fact serialization.
@@ -52,6 +53,13 @@ locally with Bash and `jq`:
 ```bash
 corpus_dir=$(bash .github/scripts/prepare-fx-benchmark.sh) &&
   NILAWAY_BENCH_FX_DIR="$corpus_dir" go test -run='^$' -bench='^BenchmarkNilAwayProject$' .
+```
+
+To run the experimental flag benchmark matrix locally (including the Fx workload):
+
+```bash
+corpus_dir=$(bash .github/scripts/prepare-fx-benchmark.sh) &&
+  NILAWAY_BENCH_FX_DIR="$corpus_dir" go test -run='^$' -bench='Experimental' .
 ```
 
 ### Golden tests
@@ -146,8 +154,9 @@ The decoupling of error generation and error reporting logic makes it possible t
 - `-exclude-pkgs`: Package prefixes to exclude from analysis
 - `-pretty-print`: Enable/disable pretty error messages (default: true)
 - `-group-error-messages`: Group similar error messages
-- `-experimental-struct-init-enable`: Enable experimental struct initialization
-- `-experimental-anonymous-func-enable`: Enable experimental anonymous function support
+- `-experimental-struct-init`: Enable experimental struct initialization
+- `-experimental-struct-init-v2`: Enable allocation-site-sensitive experimental struct initialization (v2)
+- `-experimental-anonymous-function`: Enable experimental anonymous function support
 
 ## Performance Notes
 
