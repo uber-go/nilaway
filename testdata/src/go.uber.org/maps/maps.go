@@ -1784,3 +1784,205 @@ func testDeleteInnerEntryKeyReassigned() {
 		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
 	}
 }
+
+// Sibling struct field writes must not exempt clear/delete on a separate map field.
+
+type mapHolder struct {
+	m map[string]*int
+	k string
+	n int
+}
+
+type nestedMapHolder struct {
+	b mapHolder
+}
+
+type nestedKey struct {
+	sub string
+}
+
+type structKeyHolder struct {
+	m map[nestedKey]*int
+	k nestedKey
+}
+
+func testClearStructSiblingKeyFieldWrite() {
+	s := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		clear(s.m)
+		s.k = "y"
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearStructSiblingFieldIncDec() {
+	s := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		clear(s.m)
+		s.n++
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteStructSiblingFieldIncDec() {
+	s := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		delete(s.m, s.k)
+		s.n++
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearNestedStructSiblingKeyWrite() {
+	a := nestedMapHolder{b: mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}}
+	if a.b.m[a.b.k] != nil {
+		clear(a.b.m)
+		a.b.k = "y"
+		print(*a.b.m[a.b.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearPointerStructSiblingKeyWrite() {
+	s := &mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		clear(s.m)
+		s.k = "y"
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearStructOtherInstanceMapWrite() {
+	s := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	other := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		clear(s.m)
+		other.m = map[string]*int{"x": new(int)}
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearStructBranchStructOrKeyWrite() {
+	s := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	other := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil && other.m[s.k] != nil {
+		clear(s.m)
+		if dummy {
+			s = other
+		} else {
+			s.k = "y"
+		}
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearStructSubfieldOfKeyWrite() {
+	s := structKeyHolder{
+		m: map[nestedKey]*int{{sub: "x"}: new(int), {sub: "y"}: new(int)},
+		k: nestedKey{sub: "x"},
+	}
+	if s.m[s.k] != nil {
+		clear(s.m)
+		s.k.sub = "y"
+		print(*s.m[s.k]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearStructReassignedWholeStruct() {
+	s := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	other := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	if s.m[s.k] != nil && other.m[s.k] != nil {
+		clear(s.m)
+		s = other
+		print(*s.m[s.k]) // safe: whole struct s was reassigned
+	}
+}
+
+func testClearStructReassignedMapField() {
+	s := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	otherMap := map[string]*int{"x": new(int)}
+	if s.m[s.k] != nil && otherMap[s.k] != nil {
+		clear(s.m)
+		s.m = otherMap
+		print(*s.m[s.k]) // safe: s.m was reassigned
+	}
+}
+
+func testClearNestedStructIntermediateReassigned() {
+	a := nestedMapHolder{b: mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}}
+	other := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	if a.b.m[a.b.k] != nil && other.m[a.b.k] != nil {
+		clear(a.b.m)
+		a.b = other
+		print(*a.b.m[a.b.k]) // safe: a.b was reassigned
+	}
+}
+
+func testClearNestedStructRootReassigned() {
+	a := nestedMapHolder{b: mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}}
+	other := nestedMapHolder{b: mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}}
+	if a.b.m[a.b.k] != nil && other.b.m[a.b.k] != nil {
+		clear(a.b.m)
+		a = other
+		print(*a.b.m[a.b.k]) // safe: a was reassigned
+	}
+}
+
+func testDeleteStructKeyFieldReassigned() {
+	s := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil {
+		delete(s.m, s.k)
+		s.k = "y"
+		print(*s.m[s.k]) // safe: s.k changed after delete
+	}
+}
+
+func testDeleteStructSubfieldOfKeyReassigned() {
+	s := structKeyHolder{
+		m: map[nestedKey]*int{{sub: "x"}: new(int), {sub: "y"}: new(int)},
+		k: nestedKey{sub: "x"},
+	}
+	if s.m[s.k] != nil {
+		delete(s.m, s.k)
+		s.k.sub = "y"
+		print(*s.m[s.k]) // safe: s.k.sub changed after delete
+	}
+}
+
+func testDeleteStructBranchStructOrKeyWrite() {
+	s := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	other := mapHolder{m: map[string]*int{"x": new(int), "y": new(int)}, k: "x"}
+	if s.m[s.k] != nil && other.m[s.k] != nil {
+		delete(s.m, s.k)
+		if dummy {
+			s = other
+		} else {
+			s.k = "y"
+		}
+		print(*s.m[s.k]) // safe: s.k changed on both branches
+	}
+}
+
+func testClearNestedMapKeyFieldReassigned() {
+	s := struct {
+		m map[string]map[string]*int
+		k string
+	}{
+		m: map[string]map[string]*int{"x": {"a": new(int)}, "y": {"a": new(int)}},
+		k: "x",
+	}
+	if s.m[s.k]["a"] != nil {
+		clear(s.m[s.k])
+		s.k = "y"
+		print(*s.m[s.k]["a"]) // safe: s.k selects which inner map was cleared
+	}
+}
+
+func testClearPointerStructDereferencedWrite() {
+	s := &mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	other := mapHolder{m: map[string]*int{"x": new(int)}, k: "x"}
+	if s.m[s.k] != nil && other.m[s.k] != nil {
+		clear(s.m)
+		*s = other
+		print(*s.m[s.k]) // safe: *s was overwritten
+	}
+}

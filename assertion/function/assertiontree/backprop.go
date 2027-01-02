@@ -223,16 +223,17 @@ func backpropAcrossMapRemoval(rootNode *RootAssertionNode, expr ast.Expr) {
 // for GuardMatched consumers, whose guard was established after the removal, and consumers whose
 // map key was reassigned after the removal (see backpropAcrossMapRemoval). removedExpr is the
 // expression denoting what was removed - the entry `m[k]` for `delete`, the map itself for
-// `clear` - and a consumer is exempt only if a variable it records as reassigned occurs in
-// removedExpr, so reassigning an inner key does not exempt a read below a deleted outer entry.
+// `clear` - and a consumer is exempt only if a path it records as reassigned is a prefix of a
+// path occurring in removedExpr, so reassigning a sibling struct field (`s.k = "y"`) or an inner
+// key does not exempt a read below `clear(s.m)` or a deleted outer entry.
 // It reports whether the subtree is now empty and can be detached.
 func matchRemovedEntry(
 	rootNode *RootAssertionNode, node AssertionNode, entryExpr, removedExpr ast.Expr,
 ) bool {
-	removedVars := varsInExpr(rootNode, removedExpr)
+	removedPaths := varPathsInExpr(rootNode, removedExpr)
 	var keptConsumers []*annotation.ConsumeTrigger
 	for _, consumer := range node.ConsumeTriggers() {
-		if consumer.GuardMatched || keyReassignedAfterRemoval(consumer, removedVars) {
+		if consumer.GuardMatched || keyReassignedAfterRemoval(consumer, removedPaths) {
 			keptConsumers = append(keptConsumers, consumer)
 			continue
 		}
@@ -260,11 +261,15 @@ func matchRemovedEntry(
 }
 
 // keyReassignedAfterRemoval reports whether consumer records a reassignment, between the removal
-// and the consumption, of a variable occurring in the removed expression.
-func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars []*types.Var) bool {
-	for _, variable := range consumer.ReassignedMapKeyVars {
-		if slices.Contains(removedVars, variable) {
-			return true
+// and the consumption, of a variable/field path that is a prefix of a path in removedPaths.
+func keyReassignedAfterRemoval(
+	consumer *annotation.ConsumeTrigger, removedPaths []annotation.VarPath,
+) bool {
+	for _, reassigned := range consumer.ReassignedMapKeyVars {
+		for _, removed := range removedPaths {
+			if removed.HasPrefix(reassigned) {
+				return true
+			}
 		}
 	}
 	return false
@@ -276,8 +281,8 @@ func keyReassignedAfterRemoval(consumer *annotation.ConsumeTrigger, removedVars 
 // of that entry, matchRemovedEntry can tell that the read's key value may differ from the value
 // at removal time and must not be matched against the deletion. Consumers created later in
 // backpropagation (reads earlier in the program, before this assignment) are not marked, and
-// merging intersects the recorded variables, so a reassignment on only one branch does not
-// exempt a read that is of the deleted entry on the other branch.
+// merging intersects the recorded paths, so a reassignment on only one branch does not exempt a
+// read that is of the deleted entry on the other branch.
 //
 // Only direct assignments visible in this function's CFG are recorded: assignments (including
 // compound, multi-value, range, and type-switch forms, which the preprocessor rewrites as
@@ -301,11 +306,13 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 		return
 	}
 
-	var targetLocations []ast.Expr
+	var targetPaths []annotation.VarPath
 	for _, target := range targets {
-		targetLocations = locationSubexprs(rootNode, target, targetLocations)
+		for _, path := range varPathsInExpr(rootNode, target) {
+			targetPaths = annotation.AddReassignedVarPath(targetPaths, path)
+		}
 	}
-	if len(targetLocations) == 0 {
+	if len(targetPaths) == 0 {
 		return
 	}
 
@@ -313,10 +320,9 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 	walk = func(node AssertionNode) {
 		for _, child := range node.Children() {
 			if indexChild, ok := child.(*indexAssertionNode); ok &&
-				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) &&
-				keyMayChange(rootNode, indexChild.index, targetLocations) {
-				if vars := varsInExpr(rootNode, indexChild.index); len(vars) > 0 {
-					addReassignedMapKeyVars(child, vars)
+				typeshelper.IsDeeplyType[*types.Map](indexChild.recvType) {
+				if paths := matchingReassignedPaths(rootNode, indexChild.index, targetPaths); len(paths) > 0 {
+					addReassignedMapKeyVars(child, paths)
 				}
 			}
 			walk(child)
@@ -325,21 +331,25 @@ func markMapKeyReassignments(rootNode *RootAssertionNode, node ast.Node) {
 	walk(rootNode)
 }
 
-// addReassignedMapKeyVars adds vars to the ReassignedMapKeyVars of every consumer in the subtree
-// of node, copying consumers before mutating them since they may be shared with other blocks'
-// assertion trees.
-func addReassignedMapKeyVars(node AssertionNode, vars []*types.Var) {
+// addReassignedMapKeyVars adds paths to the ReassignedMapKeyVars of every consumer in the
+// subtree of node, copying consumers before mutating them since they may be shared with other
+// blocks' assertion trees.
+func addReassignedMapKeyVars(node AssertionNode, paths []annotation.VarPath) {
 	consumers := node.ConsumeTriggers()
 	changed := false
 	for i, consumer := range consumers {
-		missing := false
-		for _, variable := range vars {
-			if !slices.Contains(consumer.ReassignedMapKeyVars, variable) {
-				missing = true
-				break
+		var updated []annotation.VarPath
+		for _, path := range paths {
+			if updated == nil {
+				updated = consumer.ReassignedMapKeyVars
+			}
+			next := annotation.AddReassignedVarPath(updated, path)
+			if len(next) != len(updated) || !sameVarPathSliceHeader(next, updated) {
+				updated = next
 			}
 		}
-		if !missing {
+		if sameVarPathSliceHeader(updated, consumer.ReassignedMapKeyVars) &&
+			len(updated) == len(consumer.ReassignedMapKeyVars) {
 			continue
 		}
 		if !changed {
@@ -347,100 +357,120 @@ func addReassignedMapKeyVars(node AssertionNode, vars []*types.Var) {
 			changed = true
 		}
 		copied := consumer.Copy()
-		for _, variable := range vars {
-			if !slices.Contains(copied.ReassignedMapKeyVars, variable) {
-				copied.ReassignedMapKeyVars = append(copied.ReassignedMapKeyVars, variable)
-			}
-		}
+		copied.ReassignedMapKeyVars = updated
 		consumers[i] = copied
 	}
 	if changed {
 		node.SetConsumeTriggers(consumers)
 	}
 	for _, child := range node.Children() {
-		addReassignedMapKeyVars(child, vars)
+		addReassignedMapKeyVars(child, paths)
 	}
 }
 
-// keyMayChange reports whether assigning to any of targetLocations may change the value of the
-// map key expression key. It is deliberately conservative: any shared mutable location counts,
-// so assigning to `h.other` or `keys[1]` is treated as possibly changing the keys `h.k` and
-// `keys[0]`. Conservatism here can only lose a `delete` diagnostic, never invent one.
-func keyMayChange(rootNode *RootAssertionNode, key ast.Expr, targetLocations []ast.Expr) bool {
-	for _, keyLocation := range locationSubexprs(rootNode, key, nil) {
-		for _, targetLocation := range targetLocations {
-			if rootNode.eqStable(keyLocation, targetLocation) {
-				return true
+func sameVarPathSliceHeader(a, b []annotation.VarPath) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
+}
+
+// matchingReassignedPaths returns the canonical variable/field paths that may change the map key
+// expression key when targetPaths are assigned. For each overlapping pair (target, keyPath), it
+// records the shorter prefix: assigning `s` records `[s]` (which also covers `s.m` on a later
+// `clear(s.m)`), assigning `s.k` records `[s, k]` (keeping `s.m` distinct), and assigning a
+// subfield `s.k.sub` records `[s, k]` (since `s.k` changes without changing `s.m`).
+func matchingReassignedPaths(
+	rootNode *RootAssertionNode, key ast.Expr, targetPaths []annotation.VarPath,
+) []annotation.VarPath {
+	var matched []annotation.VarPath
+	for _, keyPath := range varPathsInExpr(rootNode, key) {
+		for _, targetPath := range targetPaths {
+			if keyPath.HasPrefix(targetPath) {
+				matched = annotation.AddReassignedVarPath(matched, targetPath)
+			} else if targetPath.HasPrefix(keyPath) {
+				matched = annotation.AddReassignedVarPath(matched, keyPath)
 			}
 		}
 	}
-	return false
+	return matched
 }
 
-// locationSubexprs appends the mutable locations occurring in expr to out: variables, field
-// selector chains, index expressions, and dereferences, together with the locations nested
-// inside them. Literals, constants, package names, and function names are not locations and are
-// skipped, as is the field name of a selector (the selector chain itself is the location).
-func locationSubexprs(rootNode *RootAssertionNode, expr ast.Expr, out []ast.Expr) []ast.Expr {
+// selectorVarPath extracts the variable-rooted field chain for expr (e.g., `s` -> `[s]`,
+// `s.m` -> `[s, m]`, `pkg.G` -> `[G]`), returning false for non-chain expressions such as index
+// expressions, dereferences, or calls.
+func selectorVarPath(rootNode *RootAssertionNode, expr ast.Expr) (annotation.VarPath, bool) {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		if _, ok := rootNode.ObjectOf(expr).(*types.Var); ok && expr.Name != "_" {
-			out = append(out, expr)
+		if variable, ok := rootNode.ObjectOf(expr).(*types.Var); ok && expr.Name != "_" {
+			return annotation.VarPath{variable}, true
 		}
 	case *ast.SelectorExpr:
-		out = append(out, expr)
-		out = locationSubexprs(rootNode, expr.X, out)
-	case *ast.IndexExpr:
-		out = append(out, expr)
-		out = locationSubexprs(rootNode, expr.X, out)
-		out = locationSubexprs(rootNode, expr.Index, out)
-	case *ast.StarExpr:
-		out = append(out, expr)
-		out = locationSubexprs(rootNode, expr.X, out)
-	case *ast.BinaryExpr:
-		out = locationSubexprs(rootNode, expr.X, out)
-		out = locationSubexprs(rootNode, expr.Y, out)
-	case *ast.UnaryExpr:
-		out = locationSubexprs(rootNode, expr.X, out)
-	case *ast.CallExpr:
-		out = locationSubexprs(rootNode, expr.Fun, out)
-		for _, arg := range expr.Args {
-			out = locationSubexprs(rootNode, arg, out)
+		field, ok := rootNode.ObjectOf(expr.Sel).(*types.Var)
+		if !ok {
+			return nil, false
 		}
-	case *ast.SliceExpr:
-		out = locationSubexprs(rootNode, expr.X, out)
-		for _, bound := range []ast.Expr{expr.Low, expr.High, expr.Max} {
-			if bound != nil {
-				out = locationSubexprs(rootNode, bound, out)
-			}
+		if base, ok := selectorVarPath(rootNode, expr.X); ok {
+			return append(slices.Clone(base), field), true
 		}
-	case *ast.TypeAssertExpr:
-		out = locationSubexprs(rootNode, expr.X, out)
-	case *ast.CompositeLit:
-		for _, elt := range expr.Elts {
-			out = locationSubexprs(rootNode, elt, out)
+		if ident, ok := ast.Unparen(expr.X).(*ast.Ident); ok && rootNode.isPkgName(ident) {
+			return annotation.VarPath{field}, true
 		}
-	case *ast.KeyValueExpr:
-		out = locationSubexprs(rootNode, expr.Value, out)
 	}
-	return out
+	return nil, false
 }
 
-// varsInExpr returns the distinct variables occurring in expr, excluding field names, package
-// names, constants, and function names.
-func varsInExpr(rootNode *RootAssertionNode, expr ast.Expr) []*types.Var {
-	var vars []*types.Var
-	for _, location := range locationSubexprs(rootNode, expr, nil) {
-		ident, ok := location.(*ast.Ident)
-		if !ok {
-			continue
+// varPathsInExpr returns the distinct variable/field paths occurring in expr, preserving field
+// selector chains (so `s.m`, `s.k`, and `s.n` remain distinct) while falling back to base paths
+// for index, dereference, or call expressions.
+func varPathsInExpr(rootNode *RootAssertionNode, expr ast.Expr) []annotation.VarPath {
+	var paths []annotation.VarPath
+	var walk func(expr ast.Expr)
+	walk = func(expr ast.Expr) {
+		if path, ok := selectorVarPath(rootNode, expr); ok {
+			paths = annotation.AddReassignedVarPath(paths, path)
+			return
 		}
-		if variable, ok := rootNode.ObjectOf(ident).(*types.Var); ok &&
-			!slices.Contains(vars, variable) {
-			vars = append(vars, variable)
+		switch expr := ast.Unparen(expr).(type) {
+		case *ast.SelectorExpr:
+			walk(expr.X)
+		case *ast.IndexExpr:
+			walk(expr.X)
+			walk(expr.Index)
+		case *ast.StarExpr:
+			walk(expr.X)
+		case *ast.BinaryExpr:
+			walk(expr.X)
+			walk(expr.Y)
+		case *ast.UnaryExpr:
+			walk(expr.X)
+		case *ast.CallExpr:
+			walk(expr.Fun)
+			for _, arg := range expr.Args {
+				walk(arg)
+			}
+		case *ast.SliceExpr:
+			walk(expr.X)
+			for _, bound := range []ast.Expr{expr.Low, expr.High, expr.Max} {
+				if bound != nil {
+					walk(bound)
+				}
+			}
+		case *ast.TypeAssertExpr:
+			walk(expr.X)
+		case *ast.CompositeLit:
+			for _, elt := range expr.Elts {
+				walk(elt)
+			}
+		case *ast.KeyValueExpr:
+			walk(expr.Value)
 		}
 	}
-	return vars
+	walk(expr)
+	return paths
 }
 
 // backpropAcrossSend handles backpropagation for send statements. It is designed to be called from
