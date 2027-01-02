@@ -27,6 +27,8 @@ import (
 // - <Val>BecauseShallowConstraint: Applied to site X when X was half of an assertion where the other half was fixed as a definite site of nil production or nonnil consumption
 // - <Val>BecauseDeepConstraint: Applied to site X when X was half of an assertion where the other half was fixed, but through a deeper chain of assertions
 // - <Val>BecauseAnnotation: Applied to site X when a syntactic annotation was discovered on X
+// - FalseBecauseAlwaysSafeErrorReturn: Applied to a result site of an error-returning function
+// when every tracked return of that result is definitely nonnil
 type ExplainedBool interface {
 	fmt.Stringer
 
@@ -233,5 +235,34 @@ func (FalseBecauseAnnotation) TriggerReprs() (fmt.Stringer, fmt.Stringer) {
 // DeeperReason returns another ExplainedBool that marks the deeper reason of this constraint.
 // It is only nonnil for deep constraints.
 func (f FalseBecauseAnnotation) DeeperReason() ExplainedBool {
+	return nil
+}
+
+// FalseBecauseAlwaysSafeErrorReturn labels a result site whose tracked
+// returns are all nonnil. It records a property of the returns, so it
+// propagates across packages. Error-returning only: all returns are
+// tracked there, unlike ok-returns.
+type FalseBecauseAlwaysSafeErrorReturn struct {
+	ExplainedFalse
+	ReturnPos token.Position
+}
+
+func (FalseBecauseAlwaysSafeErrorReturn) String() string {
+	return "NONNIL because all values returned at this site of an error-returning function are NONNIL"
+}
+
+// Position is the position of underlying site.
+func (f FalseBecauseAlwaysSafeErrorReturn) Position() token.Position {
+	return f.ReturnPos
+}
+
+// TriggerReprs returns nil, nil: no single trigger explains this label.
+func (FalseBecauseAlwaysSafeErrorReturn) TriggerReprs() (fmt.Stringer, fmt.Stringer) {
+	return nil, nil
+}
+
+// DeeperReason returns another ExplainedBool that marks the deeper reason of this constraint.
+// It is only nonnil for deep constraints.
+func (f FalseBecauseAlwaysSafeErrorReturn) DeeperReason() ExplainedBool {
 	return nil
 }

@@ -1512,3 +1512,275 @@ func testIndexExprAsKey(i int) {
 		}
 	}
 }
+
+// BELOW TESTS CHECK THAT `delete`/`clear` INVALIDATE A GUARD ON A MAP ENTRY (issue #616):
+// a presence/`ok` or non-nil check on `m[k]` says nothing about a later read of `m[k]` once the
+// entry has been removed, because the later read yields the zero value. Each scenario uses its
+// own local map so that diagnostics are not deduplicated across scenarios.
+
+func testDeleteAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m["x"]; ok {
+		delete(m, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearAfterOkCheck() {
+	m := map[string]*int{"x": new(int)}
+	if _, ok := m["x"]; ok {
+		clear(m)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	if m["x"] != nil {
+		delete(m, "x")
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+func testClearAfterNilCheck() {
+	m := map[string]*int{"x": new(int)}
+	if m["x"] != nil {
+		clear(m)
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteClearSafeControls checks the removals that must stay quiet: the saved value is
+// unaffected, deleting a different key does not remove the checked entry, re-assigning a nonnil
+// value after removal re-establishes the entry, and a check made after the removal still guards.
+func testDeleteClearSafeControls() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	if p, ok := m["x"]; ok {
+		delete(m, "x")
+		print(*p) // safe: p was read before the deletion
+	}
+	if _, ok := m["y"]; ok {
+		delete(m, "x")
+		print(*m["y"]) // safe: a different key was deleted
+	}
+
+	m2 := map[string]*int{"x": new(int)}
+	if _, ok := m2["x"]; ok {
+		delete(m2, "x")
+		m2["x"] = new(int)
+		print(*m2["x"]) // safe: the entry was re-assigned a nonnil value
+	}
+	if m2["x"] != nil {
+		clear(m2)
+		m2["x"] = new(int)
+		print(*m2["x"]) // safe: the entry was re-assigned a nonnil value
+	}
+
+	m3 := map[string]*int{"x": new(int)}
+	delete(m3, "x")
+	if _, ok := m3["x"]; ok {
+		print(*m3["x"]) // safe: the check happens after the deletion
+	}
+	clear(m3)
+	if m3["x"] != nil {
+		print(*m3["x"]) // safe: the check happens after the clear
+	}
+}
+
+// testDeleteBetweenOkReadAndCheck checks that removing the entry after the `ok` read but before
+// the check is still reported: the check establishes presence at read time, not at use time.
+func testDeleteBetweenOkReadAndCheck() {
+	m := map[string]*int{"x": new(int)}
+	_, ok := m["x"]
+	delete(m, "x")
+	if ok {
+		print(*m["x"]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteInLoopAfterGuardedRead checks the drain pattern: each iteration re-checks presence
+// before reading, so deleting after the read must stay quiet.
+func testDeleteInLoopAfterGuardedRead() {
+	m := map[string]*int{"x": new(int)}
+	for {
+		if _, ok := m["x"]; ok {
+			print(*m["x"])
+			delete(m, "x")
+		} else {
+			break
+		}
+	}
+	for {
+		if m["x"] != nil {
+			print(*m["x"])
+			clear(m)
+		} else {
+			break
+		}
+	}
+}
+
+// The scenarios below check that `delete` is matched against the key value at removal time, not
+// merely the key variable's identity: reassigning the key between the deletion and the read means
+// the read is of a different entry than the one removed, so it must stay quiet (the guard is stale
+// for the new key, which NilAway does not track in general; the point is only that the deletion
+// must not be reported as its producer). `clear` removes every entry, so reassigning the key does
+// not help there. Each scenario uses its own local map so diagnostics are not deduplicated.
+
+func testDeleteReassignedKeyAfterOkCheck() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k = "y"
+		print(*m[k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteReassignedKeyAfterNilCheck() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if m[k] != nil {
+		delete(m, k)
+		k, _ = "y", 0
+		print(*m[k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteUnchangedVariableKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteKeyReassignedBeforeDelete checks that an assignment before the deletion does not
+// exempt the read: the deletion removes the entry for the new key value, which is then read.
+func testDeleteKeyReassignedBeforeDelete() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		k = "y"
+		delete(m, k)
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+// testDeleteReassignedKeyOnOneBranch checks that reassigning the key on only one branch does not
+// exempt the read: on the other branch the read is still of the deleted entry.
+func testDeleteReassignedKeyOnOneBranch() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		if dummy {
+			k = "y"
+		}
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteReassignedKeyOnBothBranches() {
+	m := map[string]*int{"x": new(int), "y": new(int), "z": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		if dummy {
+			k = "y"
+		} else {
+			k = "z"
+		}
+		print(*m[k]) // safe: every path reassigns k away from the deleted entry
+	}
+}
+
+// testDeleteReadBeforeAndAfterKeyReassignment checks that two reads of m[k] are distinguished:
+// the read before the reassignment is of the deleted entry, the read after it is not.
+func testDeleteReadBeforeAndAfterKeyReassignment() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		print(*m[k]) //want "nilable value dereferenced"
+		k = "y"
+		print(*m[k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testClearReassignedKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	k := "x"
+	if _, ok := m[k]; ok {
+		clear(m)
+		k = "y"
+		print(*m[k]) //want "nilable value dereferenced"
+	}
+}
+
+type keyHolder struct {
+	k string
+}
+
+func testDeleteReassignedFieldKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	h := keyHolder{k: "x"}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		h.k = "y"
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteKeyHolderReassigned() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	h := keyHolder{k: "x"}
+	if _, ok := m[h.k]; ok {
+		delete(m, h.k)
+		h = keyHolder{k: "y"}
+		print(*m[h.k]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+func testDeleteIncrementedKey() {
+	m := map[int]*int{0: new(int), 1: new(int)}
+	k := 0
+	if _, ok := m[k]; ok {
+		delete(m, k)
+		k++
+		print(*m[k]) // safe: the deleted entry was m[0], the read is m[1]
+	}
+}
+
+func testDeleteReassignedIndexKey() {
+	m := map[string]*int{"x": new(int), "y": new(int)}
+	keys := []string{"x", "y"}
+	if _, ok := m[keys[0]]; ok {
+		delete(m, keys[0])
+		keys[0] = "y"
+		print(*m[keys[0]]) // safe: the deleted entry was m["x"], the read is m["y"]
+	}
+}
+
+// testDeleteOuterEntryInnerKeyReassigned checks that reassigning only the inner key does not
+// exempt a read below a deleted outer entry.
+func testDeleteOuterEntryInnerKeyReassigned() {
+	m := map[string]map[string]*int{"x": {"a": new(int), "b": new(int)}}
+	k := "a"
+	if m["x"][k] != nil {
+		delete(m, "x")
+		k = "b"
+		print(*m["x"][k]) //want "nilable value dereferenced"
+	}
+}
+
+func testDeleteInnerEntryKeyReassigned() {
+	m := map[string]map[string]*int{"x": {"a": new(int), "b": new(int)}}
+	k := "a"
+	if m["x"][k] != nil {
+		delete(m["x"], k)
+		k = "b"
+		print(*m["x"][k]) // safe: the deleted entry was m["x"]["a"], the read is m["x"]["b"]
+	}
+}

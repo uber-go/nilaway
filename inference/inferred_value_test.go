@@ -16,6 +16,7 @@ package inference
 
 import (
 	"fmt"
+	"go/token"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,13 +31,14 @@ func newUndeterminedVal() *UndeterminedVal {
 }
 
 func testEdgeTrigger(line int) primitiveFullTrigger {
-	return primitiveFullTrigger{Position: pos(line)}
+	return primitiveFullTrigger{Position: token.Position{Line: line}}
 }
 
 func TestInferredValDiff(t *testing.T) {
 	t.Parallel()
 
-	s1, s2, s3, s4 := testSite(1, false), testSite(2, false), testSite(3, false), testSite(4, false)
+	s1, s2 := primitiveSite{Repr: "s1"}, primitiveSite{Repr: "s2"}
+	s3, s4 := primitiveSite{Repr: "s3"}, primitiveSite{Repr: "s4"}
 	t1, t2, t3, t4 := testEdgeTrigger(1), testEdgeTrigger(2), testEdgeTrigger(3), testEdgeTrigger(4)
 
 	t.Run("unchanged undetermined returns nil false", func(t *testing.T) {
@@ -142,8 +144,8 @@ func TestInferredValDiff(t *testing.T) {
 		snap := snapshotInferredVal(v)
 
 		for _, det := range []*DeterminedVal{
-			{Bool: shallowTrue(pos(1), "nil")},
-			{Bool: shallowFalse(pos(2), "deref")},
+			{Bool: TrueBecauseShallowConstraint{}},
+			{Bool: FalseBecauseShallowConstraint{}},
 		} {
 			diff, ok := inferredValDiff(det, snap)
 			require.True(t, ok)
@@ -155,8 +157,8 @@ func TestInferredValDiff(t *testing.T) {
 		t.Parallel()
 
 		for _, pair := range [][2]*DeterminedVal{
-			{{Bool: shallowTrue(pos(1), "nil-a")}, {Bool: TrueBecauseAnnotation{AnnotationPos: pos(2)}}},
-			{{Bool: shallowFalse(pos(3), "deref-a")}, {Bool: FalseBecauseAnnotation{AnnotationPos: pos(4)}}},
+			{{Bool: TrueBecauseShallowConstraint{}}, {Bool: TrueBecauseAnnotation{}}},
+			{{Bool: FalseBecauseShallowConstraint{}}, {Bool: FalseBecauseAnnotation{}}},
 		} {
 			snap := snapshotInferredVal(pair[0])
 			diff, ok := inferredValDiff(pair[1], snap)
@@ -168,8 +170,8 @@ func TestInferredValDiff(t *testing.T) {
 	t.Run("determined to conflicting determined panics", func(t *testing.T) {
 		t.Parallel()
 
-		trueVal := &DeterminedVal{Bool: TrueBecauseAnnotation{AnnotationPos: pos(1)}}
-		falseVal := &DeterminedVal{Bool: FalseBecauseAnnotation{AnnotationPos: pos(2)}}
+		trueVal := &DeterminedVal{Bool: TrueBecauseAnnotation{}}
+		falseVal := &DeterminedVal{Bool: FalseBecauseAnnotation{}}
 
 		require.Panics(t, func() {
 			inferredValDiff(falseVal, snapshotInferredVal(trueVal))
@@ -182,7 +184,7 @@ func TestInferredValDiff(t *testing.T) {
 	t.Run("determined to undetermined panics", func(t *testing.T) {
 		t.Parallel()
 
-		det := &DeterminedVal{Bool: TrueBecauseAnnotation{AnnotationPos: pos(1)}}
+		det := &DeterminedVal{Bool: TrueBecauseAnnotation{}}
 		undet := newUndeterminedVal()
 		undet.Implicants.Store(s1, t1)
 
@@ -223,10 +225,12 @@ func assertOrderedMapPairs(
 func buildUndeterminedVal(numImplicants, numImplicates int) *UndeterminedVal {
 	v := newUndeterminedVal()
 	for i := range numImplicants {
-		v.Implicants.Store(testSite(i, false), testEdgeTrigger(i+1))
+		site := primitiveSite{Repr: fmt.Sprintf("implicant-%d", i)}
+		v.Implicants.Store(site, testEdgeTrigger(i+1))
 	}
 	for i := range numImplicates {
-		v.Implicates.Store(testSite(100_000+i, false), testEdgeTrigger(100_000+i+1))
+		site := primitiveSite{Repr: fmt.Sprintf("implicate-%d", i)}
+		v.Implicates.Store(site, testEdgeTrigger(i+1))
 	}
 	return v
 }

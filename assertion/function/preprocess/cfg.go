@@ -98,6 +98,10 @@ func (p *Preprocessor) CFG(graph *cfg.CFG, funcDecl *ast.FuncDecl) *cfg.CFG {
 	markSwitchStatements(graph, switchChildren)
 	p.markTypeSwitchStatements(graph, typeSwitchChildren)
 
+	// Expand calls after matching conditions so an assignment inside a closure
+	// cannot be mistaken for the initializer of an enclosing if statement.
+	p.inlineClosureAssignments(graph, funcDecl)
+
 	// Please check the docstring of the following call to see why this is needed.
 	// TODO: remove this once anonymous function support handles it naturally.
 	p.inlineTemplComponentFuncLit(graph, funcDecl)

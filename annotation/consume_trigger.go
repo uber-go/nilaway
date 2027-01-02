@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"go.uber.org/nilaway/guard"
@@ -448,12 +449,24 @@ func (m MapWrittenToRepr) String() string {
 // SliceAccess is when a slice value flows to a point where it is sliced, and thus must be non-nil
 type SliceAccess struct {
 	*ConsumeTriggerTautology
+
+	// Result is nil for an ordinary slice access. Otherwise, this trigger is only a placeholder: it
+	// records that the result of the slicing reaches Result, and never forms a full trigger itself.
+	// The result is nonnil as long as the slicing requires a nonnil slice, so Result matters only
+	// if a length-bound check shows that a nil slice can be sliced here, in which case the result
+	// is nil as well and Result applies to the slice.
+	Result *ConsumeTrigger
 }
 
 // equals returns true if the passed ConsumingAnnotationTrigger is equal to this one
 func (s *SliceAccess) equals(other ConsumingAnnotationTrigger) bool {
 	if other, ok := other.(*SliceAccess); ok {
-		return s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
+		if s.Result == nil || other.Result == nil {
+			return s.Result == other.Result &&
+				s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
+		}
+		return s.Result.equals(other.Result) &&
+			s.ConsumeTriggerTautology.equals(other.ConsumeTriggerTautology)
 	}
 	return false
 }
@@ -462,6 +475,9 @@ func (s *SliceAccess) equals(other ConsumingAnnotationTrigger) bool {
 func (s *SliceAccess) Copy() ConsumingAnnotationTrigger {
 	copyConsumer := *s
 	copyConsumer.ConsumeTriggerTautology = s.ConsumeTriggerTautology.Copy().(*ConsumeTriggerTautology)
+	if s.Result != nil {
+		copyConsumer.Result = s.Result.Copy()
+	}
 	return &copyConsumer
 }
 
@@ -1053,9 +1069,11 @@ func DuplicateReturnConsumer(t *ConsumeTrigger, location token.Position) *Consum
 			IsNamedReturn: ann.IsNamedReturn,
 			RetStmt:       ann.RetStmt,
 		},
-		Expr:         t.Expr,
-		Guards:       t.Guards.Copy(), // TODO: probably, we might not need a deep copy all the time
-		GuardMatched: t.GuardMatched,
+		Expr:                 t.Expr,
+		Guards:               t.Guards.Copy(), // TODO: probably, we might not need a deep copy all the time
+		GuardMatched:         t.GuardMatched,
+		IsSliceWrite:         t.IsSliceWrite,
+		ReassignedMapKeyVars: slices.Clone(t.ReassignedMapKeyVars),
 	}
 }
 
@@ -2030,12 +2048,51 @@ func (u *UseAsErrorRetWithNilabilityUnknown) customPos() (token.Pos, bool) {
 // producer. More explanation of this mechanism is provided in the documentation for
 // `RootAssertionNode.AddGuardMatch`
 //
+// IsSliceWrite is true if Expr is a slice that is only indexed to assign to the element, e.g.,
+// `s[i] = x`. Like GuardMatched, it is true only if it holds along every path.
+//
+// ReassignedMapKeyVars holds the variables occurring in the key expression of an enclosing map
+// index access (e.g., `k` in `m[k]`, or `h` in `m[h.k]`) that were assigned between the current
+// point in backpropagation and the consumption, on every path. It exists so that a `delete`
+// earlier in the program is not matched against a read whose key was reassigned after the
+// deletion: `delete(m, k); k = "y"; *m[k]` reads a different entry than the one removed, even
+// though the key variable is the same. Like GuardMatched, a variable is present only if the
+// assignment occurs along every path, so merging intersects these sets.
+//
 // nonnil(Guards)
 type ConsumeTrigger struct {
-	Annotation   ConsumingAnnotationTrigger
-	Expr         ast.Expr
-	Guards       guard.NonceSet
-	GuardMatched bool
+	Annotation           ConsumingAnnotationTrigger
+	Expr                 ast.Expr
+	Guards               guard.NonceSet
+	GuardMatched         bool
+	IsSliceWrite         bool
+	ReassignedMapKeyVars []*types.Var
+}
+
+// reassignedMapKeyVarsEq compares two ReassignedMapKeyVars sets for equality. The sets are
+// duplicate-free by construction.
+func reassignedMapKeyVarsEq(left, right []*types.Var) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for _, variable := range left {
+		if !slices.Contains(right, variable) {
+			return false
+		}
+	}
+	return true
+}
+
+// intersectReassignedMapKeyVars returns the variables present in both sets: a key reassignment
+// only exempts a consumer from a `delete` match if it happens on every path to the consumption.
+func intersectReassignedMapKeyVars(left, right []*types.Var) []*types.Var {
+	var out []*types.Var
+	for _, variable := range left {
+		if slices.Contains(right, variable) {
+			out = append(out, variable)
+		}
+	}
+	return out
 }
 
 // equals compares two ConsumeTrigger pointers for equality
@@ -2044,6 +2101,8 @@ func (c *ConsumeTrigger) equals(c2 *ConsumeTrigger) bool {
 	// guard-set comparisons only run for the (rare) pairs that agree on them.
 	return c.Expr == c2.Expr &&
 		c.GuardMatched == c2.GuardMatched &&
+		c.IsSliceWrite == c2.IsSliceWrite &&
+		reassignedMapKeyVarsEq(c.ReassignedMapKeyVars, c2.ReassignedMapKeyVars) &&
 		c.Annotation.equals(c2.Annotation) &&
 		c.Guards.Eq(c2.Guards)
 }
@@ -2053,6 +2112,7 @@ func (c *ConsumeTrigger) Copy() *ConsumeTrigger {
 	copyTrigger := *c
 	copyTrigger.Annotation = c.Annotation.Copy()
 	copyTrigger.Guards = c.Guards.Copy()
+	copyTrigger.ReassignedMapKeyVars = slices.Clone(c.ReassignedMapKeyVars)
 	return &copyTrigger
 }
 
@@ -2084,6 +2144,11 @@ func MergeConsumeTriggerSlices(left, right []*ConsumeTrigger) []*ConsumeTrigger 
 					Expr:         outTrigger.Expr,
 					Guards:       outTrigger.Guards.Intersection(trigger.Guards),
 					GuardMatched: outTrigger.GuardMatched && trigger.GuardMatched,
+					IsSliceWrite: outTrigger.IsSliceWrite && trigger.IsSliceWrite,
+					// Intersect, like the guard sets: a reassignment on only one branch does
+					// not exempt the consumer from a `delete` match on the other branch.
+					ReassignedMapKeyVars: intersectReassignedMapKeyVars(
+						outTrigger.ReassignedMapKeyVars, trigger.ReassignedMapKeyVars),
 				}
 				return
 			}
@@ -2108,10 +2173,12 @@ func ConsumeTriggerSliceAsGuarded(slice []*ConsumeTrigger, guards ...guard.Nonce
 	var out []*ConsumeTrigger
 	for _, trigger := range slice {
 		out = append(out, &ConsumeTrigger{
-			Annotation:   trigger.Annotation.Copy(),
-			Expr:         trigger.Expr,
-			Guards:       trigger.Guards.Copy().Add(guards...),
-			GuardMatched: trigger.GuardMatched,
+			Annotation:           trigger.Annotation.Copy(),
+			Expr:                 trigger.Expr,
+			Guards:               trigger.Guards.Copy().Add(guards...),
+			GuardMatched:         trigger.GuardMatched,
+			IsSliceWrite:         trigger.IsSliceWrite,
+			ReassignedMapKeyVars: slices.Clone(trigger.ReassignedMapKeyVars),
 		})
 	}
 	return out

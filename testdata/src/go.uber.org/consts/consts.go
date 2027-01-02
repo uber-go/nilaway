@@ -3,11 +3,28 @@ package consts
 
 import (
 	"math"
+	"unsafe"
 
 	"go.uber.org/consts/lib"
 )
 
 var dummy bool
+
+func unevaluatedOperands() {
+	var p *struct{ field int }
+
+	// Go computes these from the struct layout without dereferencing p.
+	_ = unsafe.Sizeof(*p)
+	_ = unsafe.Alignof(p.field)
+	_ = unsafe.Offsetof(p.field)
+
+	// Here len and cap use the array's fixed length without evaluating p.field.
+	_ = len([1]int{p.field})
+	_ = cap([1]int{p.field})
+
+	// Building the slice evaluates p.field, which panics because p is nil.
+	_ = len([]int{p.field}) //want "accessed field"
+}
 
 // tests for checking index expressions as constants both built-in and user defined (declared locally and in another package)
 func testConst(i int) string {

@@ -58,6 +58,9 @@ type Config struct {
 	// ExcludeTestFiles indicates whether to exclude diagnostics that involve test files.
 	ExcludeTestFiles bool
 
+	// skippedTestPackage is the package instance excluded by the driver opt-in.
+	skippedTestPackage *types.Package
+
 	// includePkgs is the list of packages to analyze.
 	includePkgs []string
 	// excludePkgs is the list of packages to exclude from analysis. Exclude list takes
@@ -69,10 +72,15 @@ type Config struct {
 	excludeFileDocStrings []string
 }
 
-// IsPkgInScope returns true iff the passed package is in scope for analysis, i.e., it is in the
-// configured include list but not in the exclude list.
+// IsSkippedTestPackage reports whether pkg is the test-containing package skipped for this pass.
+// The library and its test variant can share an import path, so compare package identities.
+func (c *Config) IsSkippedTestPackage(pkg *types.Package) bool {
+	return pkg != nil && pkg == c.skippedTestPackage
+}
+
+// IsPkgInScope reports whether pkg is included and is not excluded or skipped.
 func (c *Config) IsPkgInScope(pkg *types.Package) bool {
-	if pkg == nil {
+	if pkg == nil || c.IsSkippedTestPackage(pkg) {
 		return false
 	}
 
@@ -159,6 +167,9 @@ const (
 	PrintFullFilePathFlag = "print-full-file-path"
 	// ExcludeTestFilesFlag is the flag name for excluding diagnostics involving test files.
 	ExcludeTestFilesFlag = "exclude-test-files"
+	// DriverAllowsSkippingTestPackageAnalysisFlag is an opt-in for build integrations that can
+	// safely omit analysis of packages containing test files.
+	DriverAllowsSkippingTestPackageAnalysisFlag = "driver-allows-skipping-test-package-analysis"
 )
 
 // newFlagSet returns a flag set to be used in the nilaway config analyzer.
@@ -177,6 +188,7 @@ func newFlagSet() flag.FlagSet {
 	_ = fs.Bool(ExperimentalAnonymousFunctionFlag, false, "Whether to enable experimental anonymous function support")
 	_ = fs.Bool(PrintFullFilePathFlag, false, "Whether to show full filenames in output")
 	_ = fs.Bool(ExcludeTestFilesFlag, false, "Whether to exclude diagnostics involving test files")
+	_ = fs.Bool(DriverAllowsSkippingTestPackageAnalysisFlag, false, "Allow skipping packages containing test files when exclude-test-files is enabled. Only for build integrations that analyze library code separately and do not need facts from skipped packages")
 
 	return *fs
 }
@@ -212,6 +224,14 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	if excludeTestFiles, ok := pass.Analyzer.Flags.Lookup(ExcludeTestFilesFlag).Value.(flag.Getter).Get().(bool); ok {
 		conf.ExcludeTestFiles = excludeTestFiles
+	}
+	if allowSkipping, ok := pass.Analyzer.Flags.Lookup(DriverAllowsSkippingTestPackageAnalysisFlag).Value.(flag.Getter).Get().(bool); ok && allowSkipping && conf.ExcludeTestFiles {
+		for _, file := range pass.Files {
+			if strings.HasSuffix(pass.Fset.PositionFor(file.Package, false).Filename, "_test.go") {
+				conf.skippedTestPackage = pass.Pkg
+				break
+			}
+		}
 	}
 	if include, ok := pass.Analyzer.Flags.Lookup(IncludePkgsFlag).Value.(flag.Getter).Get().(string); ok && include != "" {
 		if list := splitList(include); len(list) > 0 {

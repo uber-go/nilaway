@@ -1,0 +1,28 @@
+load("@gazelle//:def.bzl", "gazelle")
+load("@rules_go//go:def.bzl", "go_reset_target", "nogo")
+
+# The go.uber.org and stubs directories already match their Go import paths.
+# gazelle:prefix
+# gazelle:go_naming_convention go_default_library
+# gazelle:exclude bazel-output
+# gazelle:exclude go-vet-cache
+# gazelle:exclude go-vet-tmp
+
+# Build Gazelle without nogo because Gazelle must first generate the
+# //nilaway:go_default_library target that nogo depends on.
+go_reset_target(
+    name = "gazelle_bin",
+    dep = "@gazelle//cmd/gazelle",
+)
+
+gazelle(
+    name = "gazelle",
+    gazelle = ":gazelle_bin",
+)
+
+nogo(
+    name = "nilaway_nogo",
+    config = "nogo.json",
+    visibility = ["//visibility:public"],
+    deps = ["//nilaway:go_default_library"],
+)

@@ -53,6 +53,12 @@ var BuiltinAppend = types.Universe.Lookup("append")
 // BuiltinNew is the builtin "new" function object.
 var BuiltinNew = types.Universe.Lookup("new")
 
+// BuiltinDelete is the builtin "delete" function object.
+var BuiltinDelete = types.Universe.Lookup("delete")
+
+// BuiltinClear is the builtin "clear" function object.
+var BuiltinClear = types.Universe.Lookup("clear")
+
 // StaticCallTarget describes a statically resolved call. Origin identifies the declared function;
 // for a generic instantiation, it is the generic declaration. Signature describes this call's
 // parameter and result types after type arguments and method selection have been applied.
@@ -135,6 +141,25 @@ func IsDeeplyArrayOrArrayPtr(t types.Type) bool {
 		}
 		_, ok := u.(*types.Array)
 		return ok
+	})
+}
+
+// HasStableLength returns true if the length of a value of type `t` changes only when the value
+// itself is reassigned, i.e., `t` is a string, slice, array, or pointer to an array. Maps and
+// channels are excluded since writes, sends and receives change their lengths without assigning
+// the variable. For type parameters, every term of the constraint's type set must qualify.
+func HasStableLength(t types.Type) bool {
+	return underlyingAlwaysSatisfies(t, func(u types.Type) bool {
+		switch u := u.(type) {
+		case *types.Slice, *types.Array:
+			return true
+		case *types.Pointer:
+			_, ok := u.Elem().Underlying().(*types.Array)
+			return ok
+		case *types.Basic:
+			return u.Info()&types.IsString != 0
+		}
+		return false
 	})
 }
 

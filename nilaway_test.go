@@ -26,14 +26,18 @@ import (
 	"encoding/gob"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
+	"go.uber.org/nilaway/assertion/function/functioncontracts"
 	"go.uber.org/nilaway/config"
+	"go.uber.org/nilaway/diagnostic"
 	"go.uber.org/nilaway/nilawaytest"
+	"go.uber.org/nilaway/util/analysishelper"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 	"golang.org/x/tools/go/analysis/checker"
@@ -88,14 +92,30 @@ func TestNilAway(t *testing.T) {
 		{name: "CtrlflowIntrinsic", patterns: []string{"go.uber.org/zap"}},
 	}
 
+	// Run the selected fixtures together so shared dependencies and their facts
+	// are analyzed only once. Each subtest registers its patterns before
+	// t.Parallel and resumes after the parent has populated results.
+	var patterns []string
+	var results []*analysistest.Result
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 			t.Logf("Running test for packages %s", tt.patterns)
+			patterns = append(patterns, tt.patterns...)
+			t.Parallel()
 
-			analysistest.Run(t, testdata, Analyzer, tt.patterns...)
+			// A package pattern can match nothing even when the rest of the batch succeeds.
+			for _, pattern := range tt.patterns {
+				base, recursive := strings.CutSuffix(pattern, "/...")
+				matched := slices.ContainsFunc(results, func(r *analysistest.Result) bool {
+					path := r.Action.Package.PkgPath
+					return path == base || (recursive && strings.HasPrefix(path, base+"/"))
+				})
+				require.True(t, matched, "no packages matched %s", pattern)
+			}
 		})
+	}
+	if len(patterns) > 0 {
+		results = analysistest.Run(t, testdata, Analyzer, patterns...)
 	}
 }
 
@@ -239,6 +259,150 @@ func TestExcludeTestFiles(t *testing.T) { //nolint:paralleltest
 		err = config.Analyzer.Flags.Set(config.IncludePkgsFlag, "")
 		require.NoError(t, err)
 	}()
+}
+
+func TestDriverAllowsSkippingTestPackageAnalysis(t *testing.T) { //nolint:paralleltest
+	// Config flags are shared with the other analyzer tests.
+	for _, name := range []string{
+		config.IncludePkgsFlag,
+		config.ExcludeTestFilesFlag,
+		config.DriverAllowsSkippingTestPackageAnalysisFlag,
+	} {
+		prev := config.Analyzer.Flags.Lookup(name).Value.String()
+		t.Cleanup(func() { require.NoError(t, config.Analyzer.Flags.Set(name, prev)) })
+	}
+
+	const pkgPath = "skiptestpackageanalysis"
+	testdata := analysistest.TestData()
+	pkgs, err := packages.Load(&packages.Config{
+		Mode:  packages.LoadAllSyntax,
+		Dir:   testdata,
+		Env:   append(os.Environ(), "GOPATH="+testdata, "GO111MODULE=off", "GOWORK=off"),
+		Tests: true,
+	}, pkgPath)
+	require.NoError(t, err)
+	require.Zero(t, packages.PrintErrors(pkgs))
+
+	const (
+		libraryFile  = "library.go"
+		internalFile = "internal_test.go"
+		externalFile = "external_test.go"
+	)
+	const (
+		library = iota
+		mixed
+		external
+		numVariants
+	)
+	var roots [numVariants]*packages.Package
+	for _, pkg := range pkgs {
+		var files []string
+		for _, name := range pkg.GoFiles {
+			files = append(files, filepath.Base(name))
+		}
+
+		switch {
+		case slices.Equal(files, []string{libraryFile}):
+			require.Nil(t, roots[library])
+			roots[library] = pkg
+		case len(files) == 2 && slices.Contains(files, libraryFile) && slices.Contains(files, internalFile):
+			require.Nil(t, roots[mixed])
+			roots[mixed] = pkg
+		case slices.Equal(files, []string{externalFile}):
+			require.Nil(t, roots[external])
+			roots[external] = pkg
+		}
+	}
+
+	variants := make(map[*packages.Package]int, numVariants)
+	for variant, root := range roots {
+		require.NotNil(t, root, "missing variant %d", variant)
+		variants[root] = variant
+	}
+
+	allDiagnostics := [numVariants][]string{{libraryFile}, {libraryFile, internalFile}, {externalFile}}
+	//nolint:paralleltest // Each case changes the shared analyzer flags.
+	for _, tt := range []struct {
+		name        string
+		filter      string
+		driver      string
+		skipTests   bool
+		outOfScope  bool
+		diagnostics [numVariants][]string
+	}{
+		{name: "neitherFlag", filter: "false", driver: "false", diagnostics: allDiagnostics},
+		{name: "driverOnly", filter: "false", driver: "true", diagnostics: allDiagnostics},
+		{name: "excludeOnly", filter: "true", driver: "false", diagnostics: [numVariants][]string{{libraryFile}, {libraryFile}, nil}},
+		{name: "bothFlags", filter: "true", driver: "true", skipTests: true, diagnostics: [numVariants][]string{{libraryFile}, nil, nil}},
+		{name: "outsideIncludeScope", filter: "false", driver: "false", outOfScope: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			include := pkgPath
+			if tt.outOfScope {
+				include = "unrelated"
+			}
+
+			require.NoError(t, config.Analyzer.Flags.Set(config.IncludePkgsFlag, include))
+			require.NoError(t, config.Analyzer.Flags.Set(config.ExcludeTestFilesFlag, tt.filter))
+			require.NoError(t, config.Analyzer.Flags.Set(config.DriverAllowsSkippingTestPackageAnalysisFlag, tt.driver))
+
+			// The checker only retains results for root actions.
+			graph, err := checker.Analyze([]*analysis.Analyzer{Analyzer, diagnostic.NoLintAnalyzer}, roots[:], nil)
+			require.NoError(t, err)
+
+			var reported, suppressions, contracts [numVariants]bool
+			for action := range graph.All() {
+				require.NoError(t, action.Err)
+				variant, ok := variants[action.Package]
+				if !ok {
+					continue
+				}
+
+				skipped := tt.skipTests && variant != library
+				switch action.Analyzer {
+				case Analyzer:
+					reported[variant] = true
+					var files []string
+					for _, finding := range action.Diagnostics {
+						require.Contains(t, finding.Message, "dereferenced")
+						filename := action.Package.Fset.Position(finding.Pos).Filename
+						files = append(files, filepath.Base(filename))
+					}
+
+					require.ElementsMatch(t, tt.diagnostics[variant], files, action.Package.ID)
+				case diagnostic.NoLintAnalyzer:
+					suppressions[variant] = true
+					result, ok := action.Result.(*analysishelper.Result[[]diagnostic.Range])
+					require.True(t, ok, "missing nolint result for %s", action.Package.ID)
+					require.NoError(t, result.Err)
+					require.Equal(t, skipped, len(result.Res) == 0, action.Package.ID)
+					require.Equal(t, !skipped, action.PackageFact(action.Package.Types, new(diagnostic.NoLint)), action.Package.ID)
+				case functioncontracts.Analyzer:
+					for _, fact := range action.AllObjectFacts() {
+						if fact.Object.Pkg() == action.Package.Types {
+							contracts[variant] = true
+						}
+					}
+				}
+
+				if skipped {
+					for _, fact := range action.AllPackageFacts() {
+						require.NotSame(t, action.Package.Types, fact.Package, "unexpected local fact %T from %s", fact.Fact, action.Analyzer.Name)
+					}
+
+					for _, fact := range action.AllObjectFacts() {
+						require.NotSame(t, action.Package.Types, fact.Object.Pkg(), "unexpected local fact %T from %s", fact.Fact, action.Analyzer.Name)
+					}
+				}
+			}
+
+			for variant, root := range roots {
+				require.True(t, reported[variant], root.ID)
+				require.True(t, suppressions[variant], root.ID)
+				require.Equal(t, !tt.outOfScope && (!tt.skipTests || variant == library), contracts[variant], root.ID)
+			}
+		})
+	}
 }
 
 func TestPrintFullFilePath(t *testing.T) { //nolint:paralleltest
@@ -385,6 +549,14 @@ func Clone(v *node) *node {
 	}
 	return result
 }
+`},
+		{name: "AlwaysSafeErrorReturns", source: `package determinism
+
+// Multiple always-safe sites: fact encoding must be order-stable.
+func AFirst() (*int, error)  { return new(int), nil }
+func BSecond() (*int, error) { return new(int), nil }
+func CThird() (*int, error)  { return new(int), nil }
+func DFourth() (*int, error) { return new(int), nil }
 `},
 	} {
 		t.Run(test.name, func(t *testing.T) {

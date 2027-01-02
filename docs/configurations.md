@@ -33,9 +33,9 @@ Added in v0.1.0
 
 #### `pretty-print`
 
-> Default `false`
+> Default `true` unless `NO_COLOR` is nonempty or `TERM` is `dumb`.
 
-A boolean flag indicating if NilAway should pretty print the errors (with ANSI color codes to highlight different components in the errors).
+Use ANSI colors to highlight parts of each diagnostic.
 
 Added in v0.1.0
 
@@ -109,29 +109,27 @@ Added in v0.1.0
 
 ### Standalone Checker
 
-Flags can be specified directly on the command line:
+For JSON output without ANSI color codes, replace `example.com/shop` with the module path from your `go.mod`:
 
+```sh
+nilaway -json -pretty-print=false -include-pkgs="example.com/shop" ./...
 ```
-nilaway -flag1 <VALUE> -flag2 <VALUE> ./...
+
+### go vet
+
+With `nilaway` on your `PATH`, run this from the root of a single Go module:
+
+```sh
+go vet -vettool="$(command -v nilaway)" -include-pkgs="$(go list -m)" ./...
 ```
+
+`go vet` can’t report a diagnostic in an imported package if NilAway only discovers
+the problem while analyzing the package that imports it.
 
 ### golangci-lint
 
-Flags can be specified in `.golangci.yaml` configuration file:
-
-```yaml
-linters-settings:
-  custom:
-    nilaway:
-      type: "module"
-      description: Static analysis tool to detect potential nil panics in Go code.
-      settings:
-        # Settings must be a "map from string to string" to mimic command line flags: the keys are
-        # flag names and the values are the values to the particular flags.
-        include-pkgs: "<YOUR_PACKAGE_PREFIXES>"
-# NilAway can be referred to as `nilaway` just like any other golangci-lint analyzers in other
-# parts of the configuration file.
-```
+Pass flags as string keys and values in `.golangci.yaml`. See the
+[golangci-lint guide](integrations/golangci-lint.md#configure-nilaway) for v2 and v1 examples.
 
 ### Bazel/nogo
 
@@ -168,6 +166,35 @@ In your nogo's `config.json` file (see [nogo's documentation on configurations](
     },
     "only_files": {
       "my/code/path": "This is the comment for why we want to enable NilAway on this code path"
+    }
+  }
+}
+```
+
+#### `driver-allows-skipping-test-package-analysis`
+
+> Default `false`
+
+This flag is for build integrations. Set it under `nilaway_config.analyzer_flags`, and only for
+builds that analyze the same production code separately and do not need NilAway facts from the
+test packages they skip. Do not enable it just because the build uses Bazel: a test target that
+embeds a library may be the only action analyzing that library's code.
+
+With both this flag and `exclude-test-files` enabled, NilAway skips any package passed to it with
+a `*_test.go` source file. This includes external test packages and library code compiled into
+an internal test package. A separate package without test files is unaffected, and setting
+`exclude-test-files` alone still only filters diagnostics. Skipped packages emit no diagnostics
+or new NilAway facts, though the driver can still load, type-check, and run shared prerequisites
+for them. The standalone checker does not expose this flag.
+
+For a build where those guarantees hold, use:
+
+```json
+{
+  "nilaway_config": {
+    "analyzer_flags": {
+      "exclude-test-files": "true",
+      "driver-allows-skipping-test-package-analysis": "true"
     }
   }
 }

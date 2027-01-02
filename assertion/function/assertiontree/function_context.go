@@ -90,6 +90,15 @@ type FunctionContext struct {
 
 	// nilAssumptions prunes consumers behind contradictory nil checks on stable variables.
 	nilAssumptions *nilAssumptions
+
+	// slicedOperands maps the sliced operand of each slice expression that needs a "sliced into"
+	// consumer to that slice expression, so that a later length-bound check can inspect its
+	// indices (see dischargeBoundedSliceAccesses).
+	slicedOperands map[ast.Expr]*ast.SliceExpr
+
+	// localVarsCache holds the result of localVars once it has been computed. It is a pointer so
+	// that every copy of this context shares the result.
+	localVarsCache *localVars
 }
 
 // FunctionConfig is meant to hold all the user set configuration for analyzing a function
@@ -135,6 +144,8 @@ func NewFunctionContext(
 		declaringIdentCache:     make(map[types.Object]*ast.Ident),
 		nonceGenerator:          nonceGenerator,
 		nilAssumptions:          newNilAssumptions(pass, decl, funcLit, nonceGenerator),
+		slicedOperands:          make(map[ast.Expr]*ast.SliceExpr),
+		localVarsCache:          &localVars{},
 	}
 }
 

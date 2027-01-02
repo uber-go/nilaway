@@ -17,8 +17,10 @@ package assertiontree
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"go.uber.org/nilaway/annotation"
 	"go.uber.org/nilaway/config"
@@ -129,9 +131,12 @@ func ContractRecvExpr(info *types.Info, call *ast.CallExpr, funcObj *types.Func)
 // slice or map type).
 func recvIsImplicitAddr(info *types.Info, call *ast.CallExpr, funcObj *types.Func) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
+	return ok && selectsViaImplicitAddr(info, sel, funcObj)
+}
+
+// selectsViaImplicitAddr is [recvIsImplicitAddr] for the selector `x.m` itself, which also covers
+// method values that are not called in place.
+func selectsViaImplicitAddr(info *types.Info, sel *ast.SelectorExpr, funcObj *types.Func) bool {
 	selection, ok := info.Selections[sel]
 	if !ok || selection.Kind() != types.MethodVal {
 		return false
@@ -182,6 +187,10 @@ func (r *RootAssertionNode) MinimalString() string {
 
 // AddNewTriggers adds the given new triggers to the existing set of triggers of this node
 func (r *RootAssertionNode) AddNewTriggers(newTrigger ...annotation.FullTrigger) {
+	// Placeholders for the result of a slicing are not consumers of their own.
+	newTrigger = slices.DeleteFunc(slices.Clone(newTrigger), func(trigger annotation.FullTrigger) bool {
+		return isSliceResult(trigger.Consumer)
+	})
 	r.triggers = annotation.MergeFullTriggers(r.triggers, newTrigger...)
 }
 
@@ -418,6 +427,7 @@ func (r *RootAssertionNode) AddConsumption(consumer *annotation.ConsumeTrigger) 
 					Consumer: consumer,
 				})
 			}
+			r.addSliceResultConsumers(consumer.Expr, []*annotation.ConsumeTrigger{consumer})
 			return
 		}
 		if len(producers) != 1 {
@@ -675,14 +685,20 @@ func (r *RootAssertionNode) AddGuardMatch(expr ast.Expr, behavior GuardMatchBeha
 	currNode.SetConsumeTriggers(consumers)
 }
 
-func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
+// consumeIndexExpr adds a consumer for `expr` being indexed, where isWrite indicates whether the
+// indexed element is assigned to (`expr[i] = x`) instead of read. A write is only marked as one if
+// `expr` is a variable or a field, e.g., `s` or `t.s`. Other paths are too often another slice by the
+// time of the write: the element `s[i]` may be replaced, also for a literal `i`, and `append(t, s)[0]`
+// has the path of `s[0]`.
+func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr, isWrite bool) {
 	t := r.Pass().TypesInfo.Types[expr].Type
 	switch {
 	case typeshelper.IsDeeplyType[*types.Slice](t):
 		r.AddConsumption(&annotation.ConsumeTrigger{
-			Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
-			Expr:       expr,
-			Guards:     guard.NoGuards(),
+			Annotation:   &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
+			Expr:         expr,
+			Guards:       guard.NoGuards(),
+			IsSliceWrite: isWrite && asthelper.IsFieldSelectorChain(ast.Unparen(expr)),
 		})
 	case typeshelper.IsDeeplyType[*types.Pointer](t):
 		// The only pointer type that can be indexed is a pointer to an array, which implicitly
@@ -692,6 +708,41 @@ func (r *RootAssertionNode) consumeIndexExpr(expr ast.Expr) {
 			Expr:       expr,
 			Guards:     guard.NoGuards(),
 		})
+	}
+}
+
+// addAssignedComputation is AddComputation for an expression that is assigned to.
+func (r *RootAssertionNode) addAssignedComputation(expr ast.Expr) {
+	if index, ok := ast.Unparen(expr).(*ast.IndexExpr); ok {
+		r.consumeIndexExpr(index.X, true)
+		r.AddComputation(index.X)
+		r.AddComputation(index.Index)
+		return
+	}
+	r.AddComputation(expr)
+}
+
+// removeSliceWrites removes the consumers for writes to an index of the slice at the given path. It
+// must only be called where the slice is known to be nonnil. Writes before pos are kept: they are only
+// reached in the next iteration of a loop, so the first iteration may still write to a nil slice.
+func (r *RootAssertionNode) removeSliceWrites(path TrackableExpr, pos token.Pos) {
+	node, _ := r.lookupPath(path)
+	if node == nil {
+		return
+	}
+	node.SetConsumeTriggers(slices.DeleteFunc(node.ConsumeTriggers(), func(c *annotation.ConsumeTrigger) bool {
+		return c.IsSliceWrite && c.Expr.Pos() >= pos
+	}))
+}
+
+// unmarkSliceWrites makes the consumers for index writes in the given subtree normal ones, such that
+// removeSliceWrites keeps them. It is for subtrees that move to a path that may be a different slice.
+func unmarkSliceWrites(node AssertionNode) {
+	for _, consumer := range node.ConsumeTriggers() {
+		consumer.IsSliceWrite = false
+	}
+	for _, child := range node.Children() {
+		unmarkSliceWrites(child)
 	}
 }
 
@@ -747,6 +798,12 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 
 		r.AddComputation(expr.X)
 	case *ast.CallExpr:
+		// Compile-time constants such as unsafe.Sizeof(*p) and len(*arrayPtr) do not actually
+		// evaluate their operands. It is a compile-time constant computed by the type checker. So,
+		// here we can skip if we encounter such constant.
+		if r.Pass().TypesInfo.Types[expr].Value != nil {
+			return
+		}
 		if recv, recvFunc, ok := r.contractRecvAtCall(expr); ok {
 			// This is a call to a method whose contract is about its receiver. Similar to the
 			// arguments of a function with contracts, the receiver is consumed at a new receiver
@@ -977,7 +1034,7 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			r.AddComputation(elt)
 		}
 	case *ast.IndexExpr:
-		r.consumeIndexExpr(expr.X)
+		r.consumeIndexExpr(expr.X, false)
 		r.AddComputation(expr.X)
 		r.AddComputation(expr.Index)
 	case *ast.KeyValueExpr:
@@ -1022,16 +1079,20 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 					if !typeshelper.IsDeeplyType[*types.Interface](r.Pass().TypesInfo.TypeOf(expr.X)) { // Check 4: invoking expression (caller) is of a non-interface type (e.g., struct or named)
 						allowNilable = true
 						// We are in the special case of supporting nilable receivers! Can be nilable depending on declaration annotation/inferred nilability.
-						r.AddConsumption(&annotation.ConsumeTrigger{
-							Annotation: &annotation.RecvPass{
-								TriggerIfNonNil: &annotation.TriggerIfNonNil{
-									Ann: &annotation.RecvAnnotationKey{
-										FuncDecl: funcObj,
-									},
-								}},
-							Expr:   expr.X,
-							Guards: guard.NoGuards(),
-						})
+						// If Go passes `&x` implicitly, the receiver is never nil, even if `x` is a
+						// nil slice or map, so `x` must not flow into the receiver site.
+						if !selectsViaImplicitAddr(r.Pass().TypesInfo, expr, funcObj) {
+							r.AddConsumption(&annotation.ConsumeTrigger{
+								Annotation: &annotation.RecvPass{
+									TriggerIfNonNil: &annotation.TriggerIfNonNil{
+										Ann: &annotation.RecvAnnotationKey{
+											FuncDecl: funcObj,
+										},
+									}},
+								Expr:   expr.X,
+								Guards: guard.NoGuards(),
+							})
+						}
 					}
 				} else { // Check 5: invoked method is out of scope
 					// We are setting an optimistic default here for methods out of scope, specifically to avoid
@@ -1067,7 +1128,9 @@ func (r *RootAssertionNode) AddComputation(expr ast.Expr) {
 			// safe slicing contains b[:0] b[0:0] b[0:] b[:] b[:0:0] b[0:0:0] and length-bounded
 			// forms such as b[:len(b)], which are safe even when b is nil, so we do not create
 			// consumer triggers for those slicing. For all the other slicing, the slice must be
-			// nonnil, so we create a consumer trigger.
+			// nonnil, so we create a consumer trigger. A later check such as `n <= cap(b)` may
+			// still discharge it (see dischargeBoundedSliceAccesses).
+			r.functionContext.slicedOperands[expr.X] = expr
 			r.AddConsumption(&annotation.ConsumeTrigger{
 				Annotation: &annotation.SliceAccess{ConsumeTriggerTautology: &annotation.ConsumeTriggerTautology{}},
 				Expr:       expr.X,
@@ -1508,6 +1571,17 @@ func (r *RootAssertionNode) builtInConversionFuncBasicType(call *ast.CallExpr) (
 	return
 }
 
+// appendsElement returns true if expr is a call of the builtin append with at least one element, e.g.,
+// `append(s, x)`, whose result is never nil. This is not known for `append(s, t...)`.
+func (r *RootAssertionNode) appendsElement(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 || call.Ellipsis.IsValid() {
+		return false
+	}
+	fun, ok := call.Fun.(*ast.Ident)
+	return ok && r.ObjectOf(fun) == typeshelper.BuiltinAppend
+}
+
 // checks if a constant - e.g. "true"
 func (r *RootAssertionNode) isConst(ident *ast.Ident) bool {
 	_, ok := r.ObjectOf(ident).(*types.Const)
@@ -1672,11 +1746,57 @@ func (r *RootAssertionNode) isStable(expr ast.Expr) bool {
 	}
 }
 
+// constExprValue returns the compile-time constant value and effective type of expr, or of an
+// unchanged local variable initialized with a compile-time constant.
+func (r *RootAssertionNode) constExprValue(expr ast.Expr) (constValue, bool) {
+	info := r.Pass().TypesInfo
+	if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() != constant.Unknown && tv.Type != nil {
+		return constValue{value: tv.Value, typ: types.Default(tv.Type)}, true
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		if variable, ok := r.ObjectOf(ident).(*types.Var); ok {
+			cv, ok := r.functionContext.localVars().unchangedConsts[variable]
+			return cv, ok
+		}
+	}
+	return constValue{}, false
+}
+
+// equalConstValues reports whether two constant values have identical effective types and equal
+// values without risking a kind-mismatch panic in constant.Compare.
+func equalConstValues(left, right constValue) bool {
+	if !types.Identical(left.typ, right.typ) {
+		return false
+	}
+	lk, rk := left.value.Kind(), right.value.Kind()
+	if lk == constant.Unknown || rk == constant.Unknown {
+		return false
+	}
+	if lk != rk {
+		isNum := func(k constant.Kind) bool {
+			return k == constant.Int || k == constant.Float || k == constant.Complex
+		}
+		if !isNum(lk) || !isNum(rk) {
+			return false
+		}
+	}
+	return constant.Compare(left.value, token.EQL, right.value)
+}
+
 // Between two stable expressions, check if we expect them to produce the same value
 // precondition: isStable(left) && isStable(right), then checks if left and right are equal
 func (r *RootAssertionNode) eqStable(left, right ast.Expr) bool {
 	left = ast.Unparen(left)
 	right = ast.Unparen(right)
+
+	// Match compile-time constants and unchanged local variables initialized with compile-time
+	// constants by effective type and value (e.g., `key := "a"` vs `"a"`), while keeping
+	// shadowed constants with different values distinct.
+	if lcv, lok := r.constExprValue(left); lok {
+		if rcv, rok := r.constExprValue(right); rok {
+			return equalConstValues(lcv, rcv)
+		}
+	}
 
 	switch left := left.(type) {
 	case *ast.BasicLit:

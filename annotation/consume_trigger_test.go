@@ -15,12 +15,14 @@
 package annotation
 
 import (
+	"go/ast"
 	"go/token"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"go.uber.org/nilaway/guard"
 	"go.uber.org/nilaway/nilawaytest"
 )
 
@@ -160,4 +162,28 @@ func TestAssignmentFlowDeduplicatesExactAssignments(t *testing.T) {
 	flow.addEntry(Assignment{"x", "y", pos})
 
 	require.Equal(t, 4, strings.Count(flow.String(), "\n\t\t- "))
+}
+
+func TestSliceAccessResult(t *testing.T) {
+	t.Parallel()
+
+	newAccess := func(result *ConsumeTrigger) *SliceAccess {
+		return &SliceAccess{ConsumeTriggerTautology: &ConsumeTriggerTautology{}, Result: result}
+	}
+	expr := ast.NewIdent("r")
+	plain := newAccess(nil)
+	indexed := newAccess(&ConsumeTrigger{Annotation: newAccess(nil), Expr: expr, Guards: guard.NoGuards()})
+	loaded := newAccess(&ConsumeTrigger{
+		Annotation: &PtrLoad{ConsumeTriggerTautology: &ConsumeTriggerTautology{}},
+		Expr:       expr,
+		Guards:     guard.NoGuards(),
+	})
+
+	require.False(t, plain.equals(indexed))
+	require.False(t, indexed.equals(plain))
+	require.False(t, indexed.equals(loaded))
+
+	copied := indexed.Copy().(*SliceAccess)
+	require.True(t, indexed.equals(copied))
+	require.NotSame(t, indexed.Result, copied.Result)
 }

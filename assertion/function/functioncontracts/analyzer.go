@@ -31,7 +31,6 @@ import (
 	"go.uber.org/nilaway/util/typeshelper"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
-	"golang.org/x/tools/go/ssa"
 )
 
 const _doc = "Read the contracts of each function in this package, returning the results."
@@ -138,19 +137,7 @@ type functionResult struct {
 func collectFunctionContracts(pass *analysishelper.EnhancedPass) (Map, error) {
 	conf := pass.ResultOf[config.Analyzer].(*config.Config)
 
-	// Collect ssa for every function.
-	ssaInput := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
-	ssaOfFunc := make(map[*types.Func]*ssa.Function, len(ssaInput.SrcFuncs))
-	for _, fnssa := range ssaInput.SrcFuncs {
-		if fnssa == nil {
-			// should be guaranteed to be non-nil; otherwise it would have paniced in the library
-			// https://cs.opensource.google/go/x/tools/+/refs/tags/v0.12.0:go/analysis/passes/buildssa/buildssa.go;l=99
-			continue
-		}
-		if funcObj, ok := fnssa.Object().(*types.Func); ok {
-			ssaOfFunc[funcObj] = fnssa
-		}
-	}
+	prog := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).Pkg.Prog
 
 	// Set up variables for synchronization and communication.
 	var wg sync.WaitGroup
@@ -197,16 +184,10 @@ func collectFunctionContracts(pass *analysishelper.EnhancedPass) (Map, error) {
 				//  already.
 				continue
 			}
-			fnssa, ok := ssaOfFunc[funcObj]
-			if !ok {
-				// For some reason, we cannot find the ssa for this function. We ignore this
-				// function.
-				continue
-			}
-			if len(fnssa.Blocks) == 0 {
-				// For external functions whose function bodies are defined outside Go (e.g.,
-				// assembly), we do not actually have Go source code for them, and there will be no
-				// blocks (see the documentation of the ssa package). Therefore, we ignore such functions.
+			// buildssa indexes declared functions by object, including methods.
+			fnssa := prog.FuncValue(funcObj)
+			if fnssa == nil || len(fnssa.Blocks) == 0 {
+				// An external declaration (e.g. assembly) has no body to analyze.
 				continue
 			}
 

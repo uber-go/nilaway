@@ -110,6 +110,68 @@ func unknownToNil(x *int) *int {
 	return nil
 }
 
+// Two nonnil pointers can be unequal.
+func rejectOtherPtr(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	if x != new(int) {
+		return nil
+	}
+	return x
+}
+
+// A pointer unequal to x can still be nonnil.
+func distinctFromUnknown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if x == p {
+		return x
+	}
+	if p != nil {
+		return nil
+	}
+	return x
+}
+
+// The same holds when the unknown pointer is the left operand.
+func distinctFromKnown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if p != x && p != nil {
+		return nil
+	}
+	return x
+}
+
+// Equality with a nonnil pointer still proves the other pointer is nonnil.
+func returnEqualPtr(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	if p == x {
+		return p
+	}
+	return x
+}
+
+// The inequality can lead to a nil return even before any nilness is known.
+func compareBeforeNilCheck(x *int) *int {
+	if repeat {
+		if x != new(int) {
+			return nil
+		}
+	} else if x == nil {
+		return nil
+	}
+	return x
+}
+
 type S struct {
 	f *int
 }
@@ -363,9 +425,7 @@ func (s *SI2) recvAlwaysNil() *SI2 {
 
 var repeat bool
 
-// propagateNewState always returns x, so it must retain the nonnil -> nonnil
-// contract. The backedges make inference revisit a merge with a new state followed
-// by an existing state. That duplicate must not suppress propagation to successors.
+// The return phi always copies x, even on paths where its nilness is unknown.
 func propagateNewState(x *int) *int {
 	y := x
 	if repeat {
@@ -404,4 +464,194 @@ func lateCounterexample(x *int) *int {
 		}
 	}
 	return y
+}
+
+// A back edge can change a previously nonnil value to nil or unknown.
+func loopOverwritesWithNil(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		y = nil
+	}
+	return y
+}
+
+func loopOverwritesWithUnknown(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		y = nilOrNonnilIntPointer()
+	}
+	return y
+}
+
+// After one iteration b holds the old value of a (nil).
+func loopSwapPhi(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	var a *int
+	b := x
+	for repeat {
+		a, b = x, a
+	}
+	return b
+}
+
+// The call can return a nonnil pointer followed by nil.
+func loopStaleCallFact(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	var seen *int
+	for {
+		p := nilOrNonnilIntPointer()
+		if p == nil {
+			if seen != nil {
+				return nil
+			}
+			return x
+		}
+		seen = p
+	}
+}
+
+// Even if y is the only known value, losing its nilness must reach the return.
+func loopLosesOnlyFact(x *int) *int {
+	if repeat {
+		if x == nil {
+			return nil
+		}
+		return x
+	}
+	y := new(int)
+	for rand.Intn(2) == 0 {
+		y = nilOrNonnilIntPointer()
+	}
+	return y
+}
+
+// The back edge establishes that the value carried into y is nonnil.
+func loopKeepsNonNil(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for {
+		p := nilOrNonnilIntPointer()
+		if p == nil {
+			return y
+		}
+		y = p
+	}
+}
+
+// Taking zero iterations leaves y unknown, even when x is nonnil.
+func loopFirstEntryUnknown(x *int) *int {
+	y := nilOrNonnilIntPointer()
+	for repeat {
+		if x == nil {
+			return nil
+		}
+		y = x
+	}
+	return y
+}
+
+// Skipping the branch also leaves y unknown at the merge.
+func branchFirstEntryUnknown(x *int) *int {
+	y := nilOrNonnilIntPointer()
+	if repeat {
+		if x == nil {
+			return nil
+		}
+		y = x
+	}
+	return y
+}
+
+// A new nil state followed by a duplicate nonnil state must reach the exit.
+func loopDuplicateState(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	for repeat {
+		if rand.Intn(2) == 0 {
+			y = nil
+			continue
+		}
+		y = x
+	}
+	return y
+}
+
+// Both inputs to the phi for y are nonnil. The unreachable branch must
+// not contribute an empty state at the nil return.
+func unreachableNilReturn(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	if y == nil && repeat {
+		return nil
+	}
+	return x
+}
+
+// Neither input to y can be nil. The phi for z must not revive the dead path.
+func deadPhi(x *int) *int {
+	y := new(int)
+	if repeat {
+		y = new(int)
+	}
+	if y == nil {
+		z := x
+		if repeat {
+			z = nilOrNonnilIntPointer()
+		}
+		print(z)
+		return nilOrNonnilIntPointer()
+	}
+	return x
+}
+
+var guard *int
+
+// A pointer distinct from the nonnil phi input can itself be nonnil.
+func unequalPhi(x *int) *int {
+	if guard == nil {
+		return x
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	p := nilOrNonnilIntPointer()
+	if p != y && p != nil {
+		return nil
+	}
+	return x
+}
+
+// Two nonnil pointers can differ even when one comes from a phi.
+func unequalKnownPhi(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	y := x
+	if repeat {
+		y = new(int)
+	}
+	if y != new(int) && repeat {
+		return nil
+	}
+	return x
 }
