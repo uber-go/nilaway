@@ -31,12 +31,13 @@ const _maxNumTablesPerBlock = 1024
 // nil.
 func inferContracts(fn *ssa.Function) Contracts {
 	retInstrs := getReturnInstrs(fn) // TODO: Consider *ssa.Panic
+	var scope nilnessScope
 	// If every return is intrinsically nonnil, deriveContracts would suppress the
 	// redundant nonnil->nonnil contract. Skip dataflow analysis in that case.
 	emptyTable := nilnessTable{}
 	allReturnsNonnil := true
 	for _, ret := range retInstrs {
-		if emptyTable.nilnessOf(ret.Results[0]) != isnonnil {
+		if emptyTable.nilnessOf(&scope, ret.Results[0]) != isnonnil {
 			allReturnsNonnil = false
 			break
 		}
@@ -47,7 +48,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 
 	// No need of an expensive dataflow analysis if we can derive contracts from the return
 	// instructions directly.
-	if ctrs := deriveContracts(retInstrs, fn, nil, nil); len(ctrs) != 0 {
+	if ctrs := deriveContracts(&scope, retInstrs, fn, nil, nil); len(ctrs) != 0 {
 		return ctrs
 	}
 
@@ -78,16 +79,16 @@ func inferContracts(fn *ssa.Function) Contracts {
 			}
 			condition := branch(predecessor)
 			for _, table := range predecessorTables {
-				learnedValue, learnedNilness, reachable := evalBranch(b, condition, table)
+				learnedValue, learnedNilness, reachable := evalBranch(&scope, b, condition, table)
 				if !reachable {
 					continue
 				}
 				incoming := table
 				if learnedValue != nil {
 					incoming = table.clone()
-					incoming.setNilness(learnedValue, learnedNilness)
+					incoming.setNilness(&scope, learnedValue, learnedNilness)
 				}
-				staged = enterBlock(staged, b, predecessorIndex, param, incoming)
+				staged = enterBlock(&scope, staged, b, predecessorIndex, param, incoming)
 			}
 		}
 
@@ -108,7 +109,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 
 		// Saved tables are never removed or modified. A counterexample at a return
 		// therefore cannot be repaired by propagating more states through the graph.
-		if blockHasContractCounterexample(b, param, set) {
+		if blockHasContractCounterexample(&scope, b, param, set) {
 			return nil
 		}
 
@@ -122,7 +123,7 @@ func inferContracts(fn *ssa.Function) Contracts {
 		queue = append(queue, b.Succs...)
 	}
 
-	return deriveContracts(retInstrs, fn, blocks, seen)
+	return deriveContracts(&scope, retInstrs, fn, blocks, seen)
 }
 
 type branchCondition struct {
@@ -133,14 +134,14 @@ type branchCondition struct {
 
 // evalBranch reports whether the edge to successor is reachable under condition and table,
 // along with any newly learned nilness fact.
-func evalBranch(successor *ssa.BasicBlock, condition branchCondition, table nilnessTable) (ssa.Value, nilness, bool) {
+func evalBranch(scope *nilnessScope, successor *ssa.BasicBlock, condition branchCondition, table nilnessTable) (ssa.Value, nilness, bool) {
 	if condition.binOp == nil {
 		return nil, unknown, true
 	}
 
 	// Put the known operand first if only one has known nilness.
 	x, y := condition.binOp.X, condition.binOp.Y
-	xnil, ynil := table.nilnessOf(x), table.nilnessOf(y)
+	xnil, ynil := table.nilnessOf(scope, x), table.nilnessOf(scope, y)
 	if xnil == unknown {
 		y = x
 		xnil, ynil = ynil, xnil
@@ -162,13 +163,13 @@ func evalBranch(successor *ssa.BasicBlock, condition branchCondition, table niln
 }
 
 // enterBlock appends the states on entry to b along b.Preds[predecessorIndex] to destination.
-func enterBlock(destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex int, param *ssa.Parameter, incoming nilnessTable) []nilnessTable {
+func enterBlock(scope *nilnessScope, destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex int, param *ssa.Parameter, incoming nilnessTable) []nilnessTable {
 	next := incoming.clone()
 	if !next.isEmpty() {
 		// Instructions in b produce fresh values on each loop iteration.
 		for _, instr := range b.Instrs {
 			if value, ok := instr.(ssa.Value); ok {
-				next.deleteEntry(value)
+				next.deleteEntry(scope, value)
 			}
 		}
 	}
@@ -182,8 +183,8 @@ func enterBlock(destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex 
 			break
 		}
 		input := phi.Edges[predecessorIndex]
-		if state := incoming.nilnessOf(input); state != unknown {
-			next.setEntry(phi, state)
+		if state := incoming.nilnessOf(scope, input); state != unknown {
+			next.setEntry(scope, phi, state)
 		} else if input == param {
 			paramPhis = append(paramPhis, phi)
 		}
@@ -195,11 +196,11 @@ func enterBlock(destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex 
 	// A phi that copies the parameter must have the same nilness as the
 	// parameter. Two independent unknowns would lose this relationship.
 	nilParam := next.clone()
-	next.setEntry(param, isnonnil)
-	nilParam.setEntry(param, isnil)
+	next.setEntry(scope, param, isnonnil)
+	nilParam.setEntry(scope, param, isnil)
 	for _, phi := range paramPhis {
-		next.setEntry(phi, isnonnil)
-		nilParam.setEntry(phi, isnil)
+		next.setEntry(scope, phi, isnonnil)
+		nilParam.setEntry(scope, phi, isnil)
 	}
 	return append(destination, next, nilParam)
 }
@@ -207,6 +208,7 @@ func enterBlock(destination []nilnessTable, b *ssa.BasicBlock, predecessorIndex 
 // deriveContracts checks nilness of parameter and return values at every exit block to infer
 // contracts.
 func deriveContracts(
+	scope *nilnessScope,
 	retInstrs []*ssa.Return,
 	fn *ssa.Function,
 	blocks []nilnessTableSet,
@@ -234,8 +236,8 @@ func deriveContracts(
 		}
 		for _, table := range tables {
 			totalChoices++
-			pNil := table.nilnessOf(param)
-			rNil := table.nilnessOf(ret)
+			pNil := table.nilnessOf(scope, param)
+			rNil := table.nilnessOf(scope, ret)
 			// All the possibilities:
 			// nonnil->nonnil     // OK
 			// unknown->nonnil    // OK
@@ -309,7 +311,7 @@ func contractParam(fn *ssa.Function) *ssa.Parameter {
 
 // blockHasContractCounterexample reports whether a return block contains a state
 // that rules out nonnil->nonnil.
-func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, set *nilnessTableSet) bool {
+func blockHasContractCounterexample(scope *nilnessScope, b *ssa.BasicBlock, param ssa.Value, set *nilnessTableSet) bool {
 	if len(b.Instrs) == 0 {
 		return false
 	}
@@ -321,8 +323,8 @@ func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, set *nil
 
 	result := ret.Results[0]
 	for _, table := range set.tables {
-		paramNilness := table.nilnessOf(param)
-		resultNilness := table.nilnessOf(result)
+		paramNilness := table.nilnessOf(scope, param)
+		resultNilness := table.nilnessOf(scope, result)
 		if isContractCounterexample(param, result, paramNilness, resultNilness) {
 			return true
 		}

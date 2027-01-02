@@ -17,7 +17,7 @@ package functioncontracts
 import (
 	"go/types"
 	"hash/maphash"
-	"maps"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -44,37 +44,109 @@ var nilnessStrings = []string{"non-nil", "unknown", "nil"}
 
 func (n nilness) String() string { return nilnessStrings[n+1] }
 
-var _nilnessTableSeed = maphash.MakeSeed()
+type valueID uint32
 
-func entryHash(value ssa.Value, state nilness) uint64 {
-	return maphash.Comparable(_nilnessTableSeed, struct {
-		value ssa.Value
-		state nilness
-	}{value, state})
+var _nilnessTableSeed = maphash.Comparable(maphash.MakeSeed(), uint64(0))
+
+// SplitMix64 finalizer.
+func entryHash(id valueID, code uint64) uint64 {
+	mixed := (uint64(id)<<2 | code) ^ _nilnessTableSeed
+	mixed = (mixed ^ (mixed >> 30)) * 0xbf58476d1ce4e5b9
+	mixed = (mixed ^ (mixed >> 27)) * 0x94d049bb133111eb
+	return mixed ^ (mixed >> 31)
 }
 
-// nilnessTable maps SSA values to their nilness (including explicit unknown keys).
-// Once a table is added to a nilnessTableSet it must not be mutated.
+const (
+	_laneAbsent uint64 = iota
+	_laneNonNil
+	_laneNil
+	_laneUnknown
+)
+
+const (
+	_laneMask     = uint64(0b11)
+	_lanesPerWord = 32
+	_inlineWords  = 2 // 64 values inline
+)
+
+func lanePosition(id valueID) (wordIndex int, bitShift uint) {
+	return int(id / _lanesPerWord), uint(id%_lanesPerWord) * 2
+}
+
+func nilnessCode(state nilness) uint64 {
+	switch state {
+	case isnonnil:
+		return _laneNonNil
+	case isnil:
+		return _laneNil
+	case unknown:
+		return _laneUnknown
+	default:
+		panic("invalid nilness value")
+	}
+}
+
+// nilnessScope assigns dense IDs to SSA values within a single inferContracts call.
+type nilnessScope struct {
+	idByValue map[ssa.Value]valueID
+}
+
+func (s *nilnessScope) lookup(value ssa.Value) (valueID, bool) {
+	if s.idByValue == nil {
+		return 0, false
+	}
+	id, ok := s.idByValue[value]
+	return id, ok
+}
+
+func (s *nilnessScope) intern(value ssa.Value) valueID {
+	if s.idByValue == nil {
+		s.idByValue = make(map[ssa.Value]valueID)
+	}
+	if id, ok := s.idByValue[value]; ok {
+		return id
+	}
+	id := valueID(len(s.idByValue))
+	s.idByValue[value] = id
+	return id
+}
+
+// nilnessTable packs 2-bit nilness lanes indexed by nilnessScope IDs.
+// Once added to a nilnessTableSet it must not be mutated.
 type nilnessTable struct {
-	entries map[ssa.Value]nilness
-	hash    uint64 // sum of entryHash(k, v) across entries
+	extra  []uint64 // overflow words; no trailing zeros
+	inline [_inlineWords]uint64
+	hash   uint64 // sum of entryHash(id, code) across entries
+	count  uint32
 }
 
 func (t nilnessTable) isEmpty() bool {
-	return len(t.entries) == 0
+	return t.count == 0
+}
+
+func (t nilnessTable) lane(id valueID) uint64 {
+	wordIndex, bitShift := lanePosition(id)
+	if wordIndex < _inlineWords {
+		return (t.inline[wordIndex] >> bitShift) & _laneMask
+	}
+	extraIndex := wordIndex - _inlineWords
+	if extraIndex >= len(t.extra) {
+		return _laneAbsent
+	}
+	return (t.extra[extraIndex] >> bitShift) & _laneMask
 }
 
 func (t nilnessTable) clone() nilnessTable {
-	if t.isEmpty() {
-		return nilnessTable{}
+	if len(t.extra) > 0 {
+		t.extra = slices.Clone(t.extra)
 	}
-	return nilnessTable{entries: maps.Clone(t.entries), hash: t.hash}
+	return t
 }
 
 // nilnessOf reports whether v is definitely nil, definitely not nil, or unknown given the nilness
 // table.
 // Adapted from org_golang_x_tools/go/analysis/passes/nilness/nilness.go
-func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
+func (t nilnessTable) nilnessOf(scope *nilnessScope, v ssa.Value) nilness {
 	switch v := v.(type) {
 	// unwrap ChangeInterface and Slice values recursively, to detect if underlying values have any
 	// facts recorded or are otherwise known with regard to nilness.
@@ -85,19 +157,19 @@ func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
 	// That said, this work alone would only inform us when facts are about underlying values,
 	// rather than outer values, when the analysis is transitive in both directions.
 	case *ssa.ChangeInterface:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
+		if underlying := t.nilnessOf(scope, v.X); underlying != unknown {
 			return underlying
 		}
 	case *ssa.MakeInterface:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
+		if underlying := t.nilnessOf(scope, v.X); underlying != unknown {
 			return underlying
 		}
 	case *ssa.Slice:
-		if underlying := t.nilnessOf(v.X); underlying != unknown {
+		if underlying := t.nilnessOf(scope, v.X); underlying != unknown {
 			return underlying
 		}
 	case *ssa.SliceToArrayPointer:
-		nn := t.nilnessOf(v.X)
+		nn := t.nilnessOf(scope, v.X)
 		// Get the length of underlying array pointer of slice
 		if v.Type().(*types.Pointer).Elem().Underlying().(*types.Array).Len() > 0 {
 			if nn == isnil {
@@ -125,7 +197,7 @@ func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
 			return isnonnil
 		}
 		// append(s) depends on the nilability of s.
-		return t.nilnessOf(v.Call.Args[0])
+		return t.nilnessOf(scope, v.Call.Args[0])
 	}
 
 	// Is value intrinsically nil or non-nil?
@@ -149,8 +221,13 @@ func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
 	}
 
 	// Search table for the value.
-	if nn, ok := t.entries[v]; ok {
-		return nn
+	if id, ok := scope.lookup(v); ok {
+		switch t.lane(id) {
+		case _laneNonNil:
+			return isnonnil
+		case _laneNil:
+			return isnil
+		}
 	}
 
 	// TODO: When we see a pointer indirection, we can check if the indirection of the same pointer
@@ -158,24 +235,71 @@ func (t nilnessTable) nilnessOf(v ssa.Value) nilness {
 	return unknown
 }
 
-func (t *nilnessTable) setEntry(value ssa.Value, state nilness) {
-	if t.entries == nil {
-		t.entries = make(map[ssa.Value]nilness)
-	}
-	if previous, existed := t.entries[value]; existed {
-		if previous == state {
-			return
+func (t *nilnessTable) setEntry(scope *nilnessScope, value ssa.Value, state nilness) {
+	newCode := nilnessCode(state)
+	id := scope.intern(value)
+	wordIndex, bitShift := lanePosition(id)
+	mask := _laneMask << bitShift
+
+	var wordPointer *uint64
+	if wordIndex < _inlineWords {
+		wordPointer = &t.inline[wordIndex]
+	} else {
+		extraIndex := wordIndex - _inlineWords
+		if extraIndex >= len(t.extra) {
+			extra := make([]uint64, extraIndex+1)
+			copy(extra, t.extra)
+			t.extra = extra
 		}
-		t.hash -= entryHash(value, previous)
+		wordPointer = &t.extra[extraIndex]
 	}
-	t.entries[value] = state
-	t.hash += entryHash(value, state)
+	word := *wordPointer
+	previousCode := (word >> bitShift) & _laneMask
+	if previousCode == newCode {
+		return
+	}
+	*wordPointer = (word &^ mask) | (newCode << bitShift)
+	if previousCode == _laneAbsent {
+		t.count++
+	} else {
+		t.hash -= entryHash(id, previousCode)
+	}
+	t.hash += entryHash(id, newCode)
 }
 
-func (t *nilnessTable) deleteEntry(value ssa.Value) {
-	if previous, existed := t.entries[value]; existed {
-		t.hash -= entryHash(value, previous)
-		delete(t.entries, value)
+func (t *nilnessTable) deleteEntry(scope *nilnessScope, value ssa.Value) {
+	id, ok := scope.lookup(value)
+	if !ok {
+		return
+	}
+	wordIndex, bitShift := lanePosition(id)
+
+	var wordPointer *uint64
+	if wordIndex < _inlineWords {
+		wordPointer = &t.inline[wordIndex]
+	} else {
+		extraIndex := wordIndex - _inlineWords
+		if extraIndex >= len(t.extra) {
+			return
+		}
+		wordPointer = &t.extra[extraIndex]
+	}
+	previousCode := (*wordPointer >> bitShift) & _laneMask
+	if previousCode == _laneAbsent {
+		return
+	}
+	*wordPointer &^= _laneMask << bitShift
+	t.count--
+	t.hash -= entryHash(id, previousCode)
+
+	trimmedLength := len(t.extra)
+	for trimmedLength > 0 && t.extra[trimmedLength-1] == 0 {
+		trimmedLength--
+	}
+	if trimmedLength == 0 {
+		t.extra = nil
+	} else {
+		t.extra = t.extra[:trimmedLength]
 	}
 }
 
@@ -196,17 +320,18 @@ func unwrap(value ssa.Value) ssa.Value {
 }
 
 // setNilness records value -> state and its unwrapped operands, overwriting existing entries.
-func (t *nilnessTable) setNilness(value ssa.Value, state nilness) {
+func (t *nilnessTable) setNilness(scope *nilnessScope, value ssa.Value, state nilness) {
 	for value != nil {
-		t.setEntry(value, state)
+		t.setEntry(scope, value, state)
 		value = unwrap(value)
 	}
 }
 
 func (t nilnessTable) equals(other nilnessTable) bool {
-	return len(t.entries) == len(other.entries) &&
+	return t.count == other.count &&
 		t.hash == other.hash &&
-		maps.Equal(t.entries, other.entries)
+		t.inline == other.inline &&
+		slices.Equal(t.extra, other.extra)
 }
 
 const (
